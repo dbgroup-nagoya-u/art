@@ -1,4 +1,3 @@
-
 /*
  * Copyright 2022 Database Group, Nagoya University
  *
@@ -41,4 +40,4 @@ enum ReturnCode {
 
 }  // namespace dbgroup::index::art
 
-#endif
+#endif  // ART_UTILITY_HPP
