@@ -17,6 +17,9 @@
 #ifndef ART_COMPONENT_COMMON_HPP
 #define ART_COMPONENT_COMMON_HPP
 
+#include <byteswap.h>
+
+// local sources
 #include "art/utility.hpp"
 
 namespace dbgroup::index::art::component
@@ -30,33 +33,43 @@ namespace dbgroup::index::art::component
  *
  */
 enum NodeType : uint8_t {
-  k4,
-  k16,
-  k48,
-  k256,
+  k4 = 3,
+  k16 = 15,
+  k48 = 47,
+  k256 = 255,
 };
 
 /*######################################################################################
- * Global utility classes
+ * Global classes
  *####################################################################################*/
 
-class NodePointer
+struct CompressedKey {
+  uint8_t length{0};
+
+  uint8_t key[7]{};
+};
+
+/*######################################################################################
+ * Global utilities
+ *####################################################################################*/
+
+template <class Key>
+auto
+ConvertToBinaryKey(const Key &key)  //
+    -> uint8_t *
 {
- public:
- private:
-  uint64_t is_node_pointer_ : 1;
+  return &key;
+}
 
-  uint64_t pointer_ : 63;
-};
-
-template <class Payload>
-union PayloadContainer {
-  NodePointer node_pointer;
-
-  Payload payload;
-
-  static_assert(sizeof(Payload) == sizeof(NodePointer));
-};
+template <>
+auto
+ConvertToBinaryKey<uint64_t>(const Key &key)  //
+    -> uint8_t *
+{
+  thread_local uint64_t swapped{};
+  swapped = bswap_64(key);
+  return reinterpret_cast<uint8_t *>(&swapped);
+}
 
 }  // namespace dbgroup::index::art::component
 

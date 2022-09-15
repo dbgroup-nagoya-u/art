@@ -24,6 +24,10 @@
 
 namespace dbgroup::index::art
 {
+// temp
+using Key = uint64_t;
+using Payload = uint64_t;
+
 /*######################################################################################
  * Global enum and constants
  *####################################################################################*/
@@ -37,6 +41,9 @@ enum ReturnCode {
   kKeyNotExist = -2,
   kKeyExist,
 };
+
+/// The maximum size of variable-length data.
+constexpr size_t kMaxVarLenDataSize = ART_MAX_VARLEN_DATA_SIZE;
 
 }  // namespace dbgroup::index::art
 
