@@ -18,6 +18,7 @@
 #define ART_COMPONENT_NODE_HPP
 
 #include "common.hpp"
+#include "payload_container.hpp"
 
 namespace dbgroup::index::art::component
 {
@@ -35,7 +36,34 @@ class Node
    * Public constructors and assignment operators
    *##################################################################################*/
 
-  Node() {}
+  explicit constexpr Node(const NodeType type) : node_type_{type} {}
+
+  constexpr Node(  //
+      const NodeType type,
+      const Node *orig_node)
+      : node_type_{type},
+        level_{orig_node->level_},
+        prefix_{orig_node->prefix_},
+        payload_{orig_node->payload_}
+  {
+  }
+
+  Node(  //
+      const uint8_t *key,
+      const size_t offset,
+      const size_t match_len)
+      : level_{static_cast<uint8_t>(offset)}
+  {
+    // set a key prefix
+    prefix_.length = match_len;
+    memcpy(prefix_.key, &(key[offset]), match_len);
+  }
+
+  Node(const Node &) = default;
+  Node(Node &&) noexcept = default;
+
+  auto operator=(const Node &) -> Node & = default;
+  auto operator=(Node &&) noexcept -> Node & = default;
 
   /*####################################################################################
    * Public destructors
@@ -44,77 +72,59 @@ class Node
   ~Node() = default;
 
   /*####################################################################################
-   * Public utilities
+   * Public getters
    *##################################################################################*/
 
-  constexpr auto
+  [[nodiscard]] constexpr auto
   HasCapacity() const  //
       -> bool
   {
     return record_count_ <= node_type_;
   }
 
-  auto
-  CompressedKeyHasSamePrifixWith(  //
-      const uint8_t *key,
-      const size_t key_len,
-      size_t &offset) const  //
-      -> bool
-  {
-    if (key_len - offset >= prefix_.length
-        && memcmp(&(key[offset]), prefix_.key, prefix_.length) == 0) {
-      // the prefix of a given key matches a commpressed key
-      offset += prefix_.length;
-      return true;
-    }
-    return false;
-  }
-
-  constexpr auto
+  [[nodiscard]] constexpr auto
   GetNodeType() const  //
       -> NodeType
   {
     return node_type_;
   }
 
-  constexpr auto
+  [[nodiscard]] constexpr auto
+  GetRecordCount() const  //
+      -> size_t
+  {
+    return record_count_;
+  }
+
+  [[nodiscard]] constexpr auto
   GetPrefixLength() const  //
       -> size_t
   {
     return prefix_.length;
   }
 
-  constexpr auto
+  [[nodiscard]] constexpr auto
   GetPrefixAt(const size_t pos) const  //
       -> uint8_t
   {
     return prefix_.key[pos];
   }
 
-  constexpr auto
+  [[nodiscard]] constexpr auto
   GetPayload() const  //
       -> std::optional<Payload>
   {
     return payload_.GetPayload();
   }
 
-  constexpr auto
-  GetMatchLengthWithPrefix(  //
-      const uint8_t *key,
-      const size_t key_len,
-      size_t offset) const  //
-      -> size_t
+  /*####################################################################################
+   * Public setters
+   *##################################################################################*/
+
+  void
+  AddRecordCount()
   {
-    const auto suf_key_len = key_len - offset;
-    const auto check_len = (suf_key_len < prefix_.length) ? suf_key_len : prefix_.length;
-
-    size_t match_len = 0;
-    while (match_len < check_len && key[offset] == prefix_.key[match_len]) {
-      ++match_len;
-      ++offset;
-    }
-
-    return match_len;
+    ++record_count_;
   }
 
   void
@@ -137,22 +147,61 @@ class Node
     return payload_.SetPayloadIfEmpty(payload);
   }
 
+  /*####################################################################################
+   * Public utilities
+   *##################################################################################*/
+
+  auto
+  CompressedKeyHasSamePrifixWith(  //
+      const uint8_t *key,
+      const size_t key_len,
+      size_t &offset) const  //
+      -> bool
+  {
+    if (key_len - offset >= prefix_.length
+        && memcmp(&(key[offset]), prefix_.key, prefix_.length) == 0) {
+      // the prefix of a given key matches a commpressed key
+      offset += prefix_.length;
+      return true;
+    }
+    return false;
+  }
+
+  constexpr auto
+  GetMatchLengthWithPrefix(  //
+      const uint8_t *key,
+      const size_t key_len,
+      size_t offset) const  //
+      -> size_t
+  {
+    const auto suf_key_len = key_len - offset;
+    const auto check_len = (suf_key_len < prefix_.length) ? suf_key_len : prefix_.length;
+
+    size_t match_len = 0;
+    while (match_len < check_len && key[offset] == prefix_.key[match_len]) {
+      ++match_len;
+      ++offset;
+    }
+
+    return match_len;
+  }
+
  private:
   /*####################################################################################
    * Internal member variables
    *##################################################################################*/
 
   /// the type of this node.
-  NodeType node_type_{};
-
-  /// the level of this node in an entire tree.
-  uint8_t level_{0};
-
-  /// the number of records (includes deleted ones) in this node.
-  uint8_t record_count_{0};
+  NodeType node_type_{kNode4};
 
   /// the number of deleted records.
   uint8_t deleted_count_{0};
+
+  /// the number of records (includes deleted ones) in this node.
+  uint16_t record_count_{0};
+
+  /// the level of this node in an entire tree.
+  uint8_t level_{0};
 
   uint64_t : 0;
 

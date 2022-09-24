@@ -21,48 +21,49 @@
 
 // local sources
 #include "common.hpp"
-#include "node.hpp"
 
 namespace dbgroup::index::art::component
 {
+
+class Node;
 
 template <class Payload>
 union PayloadContainer {
   constexpr PayloadContainer() : node_pointer_{nullptr} {}
 
-  constexpr explicit PayloadContainer(Node *node) : node_pointer_{node} {}
+  constexpr explicit PayloadContainer(void *node) : node_pointer_{node} {}
 
   constexpr explicit PayloadContainer(const Payload payload) : payload_{payload} {}
 
-  constexpr auto
+  [[nodiscard]] constexpr auto
   IsEmpty() const  //
       -> bool
   {
     return node_pointer_.IsEmpty();
   }
 
-  constexpr auto
+  [[nodiscard]] constexpr auto
   HasChild() const  //
       -> bool
   {
     return node_pointer_.HasChild();
   }
 
-  constexpr auto
+  [[nodiscard]] constexpr auto
   HasPayload() const  //
       -> bool
   {
     return node_pointer_.HasPayload();
   }
 
-  constexpr auto
+  [[nodiscard]] constexpr auto
   GetChild() const  //
       -> Node *
   {
     return node_pointer_.GetChild();
   }
 
-  constexpr auto
+  [[nodiscard]] constexpr auto
   GetPayload() const  //
       -> std::optional<Payload>
   {
@@ -90,34 +91,40 @@ union PayloadContainer {
   {
    public:
     explicit constexpr NodePointer(const void *ptr)
-        : is_node_pointer_{1}, pointer_{reinterpret_cast<uint64_t>(ptr)}
+        : pointer_{reinterpret_cast<uint64_t>(ptr)}, is_node_pointer_{1}
     {
     }
 
+    constexpr NodePointer(const NodePointer &) = default;
+    constexpr NodePointer(NodePointer &&) noexcept = default;
+
+    constexpr auto operator=(const NodePointer &) -> NodePointer & = default;
+    constexpr auto operator=(NodePointer &&) noexcept -> NodePointer & = default;
+
     ~NodePointer() = default;
 
-    constexpr auto
+    [[nodiscard]] constexpr auto
     IsEmpty() const  //
         -> bool
     {
       return is_node_pointer_ && pointer_ == 0;
     }
 
-    constexpr auto
+    [[nodiscard]] constexpr auto
     HasChild() const  //
         -> bool
     {
       return is_node_pointer_ && pointer_ > 0;
     }
 
-    constexpr auto
+    [[nodiscard]] constexpr auto
     HasPayload() const  //
         -> bool
     {
       return is_node_pointer_ == 0;
     }
 
-    constexpr auto
+    [[nodiscard]] constexpr auto
     GetChild() const  //
         -> Node *
     {
@@ -125,9 +132,9 @@ union PayloadContainer {
     }
 
    private:
-    uint64_t is_node_pointer_ : 1;
-
     uint64_t pointer_ : 63;
+
+    uint64_t is_node_pointer_ : 1;
   };
 
   NodePointer node_pointer_;

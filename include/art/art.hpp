@@ -21,7 +21,6 @@
 #include <vector>
 
 // local sources
-#include "component/node.hpp"
 #include "component/node_16.hpp"
 #include "component/node_256.hpp"
 #include "component/node_4.hpp"
@@ -81,8 +80,8 @@ class Art
 
     if (offset < key_len) {
       // search a payload in a current node
-      Container *container{};
-      if (!HasContainer(node, binary_key[offset], container)) return std::nullopt;
+      auto *container = SearchContainer(node, binary_key[offset]);
+      if (container == nullptr) return std::nullopt;
       if (!container->HasChild()) return container->GetPayload();
       node = container->GetChild();  // check child's header
     }
@@ -157,9 +156,9 @@ class Art
 
     if (offset < key_len) {
       // a node may have a payload in its record region
-      Container *container{};
       const auto partial_key = binary_key[offset];
-      if (!HasContainer(node, partial_key, container)) {
+      auto *container = SearchContainer(node, partial_key);
+      if (container == nullptr) {
         // there is no the same key, so insert a new record
         if (!node->HasCapacity()) {
           // the node is full, so swap to a new node with more capacity
@@ -228,32 +227,29 @@ class Art
    *##################################################################################*/
 
   static auto
-  HasContainer(  //
+  SearchContainer(  //
       Node *node,
-      const uint8_t partial_key,
-      Container *&container)  //
-      -> bool
+      const uint8_t partial_key)  //
+      -> Container *
   {
     switch (node->GetNodeType()) {
-      case NodeType::k4: {
+      case NodeType::kNode4: {
         auto *node_4 = reinterpret_cast<Node4 *>(node);
-        return node_4->HasContainer(partial_key, container);
+        return node_4->SearchContainer(partial_key);
       }
-      case NodeType::k16: {
+      case NodeType::kNode16: {
         auto *node_16 = reinterpret_cast<Node16 *>(node);
-        return node_16->HasContainer(partial_key, container);
+        return node_16->SearchContainer(partial_key);
       }
-      case NodeType::k48: {
+      case NodeType::kNode48: {
         auto *node_48 = reinterpret_cast<Node48 *>(node);
-        return node_48->HasContainer(partial_key, container);
+        return node_48->SearchContainer(partial_key);
       }
-      case NodeType::k256:
-      default: {
+      case NodeType::kNode256: {
         auto *node_256 = reinterpret_cast<Node256 *>(node);
-        return node_256->HasContainer(partial_key, container);
+        return node_256->SearchContainer(partial_key);
       }
     }
-    return false;
   }
 
   template <class T>
@@ -261,26 +257,25 @@ class Art
   InsertRecord(  //
       Node *node,
       const uint8_t key,
-      const T &payload)
+      const T payload)
   {
     switch (node->GetNodeType()) {
-      case NodeType::k4: {
+      case NodeType::kNode4: {
         auto *node_4 = reinterpret_cast<Node4 *>(node);
         node_4->InsertRecord(key, payload);
         break;
       }
-      case NodeType::k16: {
+      case NodeType::kNode16: {
         auto *node_16 = reinterpret_cast<Node16 *>(node);
         node_16->InsertRecord(key, payload);
         break;
       }
-      case NodeType::k48: {
+      case NodeType::kNode48: {
         auto *node_48 = reinterpret_cast<Node48 *>(node);
         node_48->InsertRecord(key, payload);
         break;
       }
-      case NodeType::k256:
-      default: {
+      case NodeType::kNode256: {
         auto *node_256 = reinterpret_cast<Node256 *>(node);
         node_256->InsertRecord(key, payload);
         break;
@@ -295,23 +290,22 @@ class Art
       Node *child)
   {
     switch (node->GetNodeType()) {
-      case NodeType::k4: {
+      case NodeType::kNode4: {
         auto *node_4 = reinterpret_cast<Node4 *>(node);
         node_4->UpdateChild(key, child);
         break;
       }
-      case NodeType::k16: {
+      case NodeType::kNode16: {
         auto *node_16 = reinterpret_cast<Node16 *>(node);
         node_16->UpdateChild(key, child);
         break;
       }
-      case NodeType::k48: {
+      case NodeType::kNode48: {
         auto *node_48 = reinterpret_cast<Node48 *>(node);
         node_48->UpdateChild(key, child);
         break;
       }
-      case NodeType::k256:
-      default: {
+      case NodeType::kNode256: {
         auto *node_256 = reinterpret_cast<Node256 *>(node);
         node_256->UpdateChild(key, child);
         break;
@@ -325,37 +319,24 @@ class Art
   {
     Node *new_node{};
     switch (node->GetNodeType()) {
-      case NodeType::k4: {
-        const auto *node_4 = reinterpret_cast<const Node4 *>(node);
-        auto *node_16 = new Node16{};
-        memcpy(node_16->GetKeysAddr(), node_4->GetKeysAddr(), 4);
-        memcpy(node_16->GetContainersAddr(), node_4->GetContainersAddr(), 4 * sizeof(Container));
+      case NodeType::kNode4: {
+        auto *node_16 = new Node16{reinterpret_cast<const Node4 *>(node)};
         new_node = reinterpret_cast<Node *>(node_16);
         break;
       }
-      case NodeType::k16: {
-        const auto *node_16 = reinterpret_cast<const Node16 *>(node);
-        auto *node_48 = new Node48{};
-        for (auto [key, payload] : *node_16) {
-          node_48->InsertRecord(key, payload);
-        }
+      case NodeType::kNode16: {
+        auto *node_48 = new Node48{reinterpret_cast<const Node16 *>(node)};
+        new_node = reinterpret_cast<Node *>(node_48);
         break;
       }
-      case NodeType::k48: {
-        const auto *node_48 = reinterpret_cast<const Node48 *>(node);
-        auto *node_256 = new Node256{};
-        for (auto [key, payload] : *node_48) {
-          node_256->InsertRecord(key, payload);
-        }
+      case NodeType::kNode48: {
+        auto *node_256 = new Node256{reinterpret_cast<const Node48 *>(node)};
+        new_node = reinterpret_cast<Node *>(node_256);
         break;
       }
-      case NodeType::k256:
-      default:
+      case NodeType::kNode256:
         break;  // do nothing (codes do not reach here)
     }
-
-    // copy the original node header
-    memcpy(new_node, node, sizeof(Node));
 
     delete node;
     return new_node;
@@ -365,34 +346,7 @@ class Art
    * Internal utilities
    *##################################################################################*/
 
-  auto
-  SearchTargetNode(  //
-      const uint8_t *key,
-      const size_t key_len) const  //
-      -> std::vector<std::pair<Node *, size_t>>
-  {
-    std::vector<std::pair<Node *, size_t>> stack{};
-    stack.reserve(sizeof(Key));
-    auto *node = root_;
-    size_t offset = 0;
-    stack.emplace_back(node, offset);
-
-    Container *container{};
-    while (node->CompressedKeyHasSamePrifixWith(key, key_len, offset) && offset + 1 < key_len) {
-      // go down to the next level
-      if (!HasContainer(node, key[offset], container) || !container->HasChild()) {
-        stack.emplace_back(nullptr, offset);  // set a dummy pointer with offset
-        break;
-      }
-      node = container->GetChild();
-      ++offset;
-      stack.emplace_back(node, offset);
-    }
-
-    return stack;
-  }
-
-  void
+  static void
   InsertNewNodes(  //
       std::vector<std::pair<Node *, size_t>> &stack,
       const uint8_t *key,
@@ -422,6 +376,33 @@ class Art
       new_inner->InsertRecord(node->GetPrefixAt(match_len), node);
       node->ReducePrefix(match_len + 1);
     }
+  }
+
+  auto
+  SearchTargetNode(  //
+      const uint8_t *key,
+      const size_t key_len) const  //
+      -> std::vector<std::pair<Node *, size_t>>
+  {
+    std::vector<std::pair<Node *, size_t>> stack{};
+    stack.reserve(sizeof(Key));
+    auto *node = root_;
+    size_t offset = 0;
+    stack.emplace_back(node, offset);
+
+    while (node->CompressedKeyHasSamePrifixWith(key, key_len, offset) && offset + 1 < key_len) {
+      // go down to the next level
+      const auto *container = SearchContainer(node, key[offset]);
+      if (container == nullptr || !container->HasChild()) {
+        stack.emplace_back(nullptr, offset);  // set a dummy pointer with offset
+        break;
+      }
+      node = container->GetChild();
+      ++offset;
+      stack.emplace_back(node, offset);
+    }
+
+    return stack;
   }
 
   /*####################################################################################

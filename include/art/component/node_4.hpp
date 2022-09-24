@@ -19,6 +19,7 @@
 
 // local sources
 #include "common.hpp"
+#include "node_header.hpp"
 #include "payload_container.hpp"
 
 namespace dbgroup::index::art::component
@@ -36,6 +37,7 @@ class Node4
    *##################################################################################*/
 
   using Container = PayloadContainer<Payload>;
+  using Header = Node;
 
   /*####################################################################################
    * Public internal classes
@@ -90,7 +92,7 @@ class Node4
     operator!=(const Iterator &iter) const  //
         -> bool
     {
-      return node_ == iter.node_ && pos_ == iter.pos_;
+      return node_ != iter.node_ || pos_ != iter.pos_;
     }
 
     /**
@@ -132,20 +134,24 @@ class Node4
    *##################################################################################*/
 
   /**
-   * @brief Create a new node object with four records.
+   * @brief Create a new node with a capacity of 4.
    *
    */
-  constexpr Node4() = default;
+  Node4() = default;
 
-  constexpr Node4(  //
+  /**
+   * @brief Construct a new node object with a key prefix.
+   *
+   * @param key the original key.
+   * @param offset an offset to a key prefix.
+   * @param match_len the length of a key prefix.
+   */
+  Node4(  //
       const uint8_t *key,
       const size_t offset,
       const size_t match_len)
-      : level_{offset}
+      : header_{key, offset, match_len}
   {
-    // set a key prefix
-    prefix_.length = match_len;
-    memcpy(prefix_.key, &(key[offset]), match_len);
   }
 
   Node4(const Node4 &) = delete;
@@ -164,6 +170,15 @@ class Node4
    * Public builders
    *##################################################################################*/
 
+  /**
+   * @brief Create new nodes with key prefixes.
+   *
+   * @param key the original key.
+   * @param key_len the length of the original key.
+   * @param offset an offset to a key prefix.
+   * @param payload a payload to be embedded.
+   * @return the top of nodes to be created.
+   */
   static auto
   CreateNodes(  //
       const uint8_t *key,
@@ -196,58 +211,30 @@ class Node4
   }
 
   /*####################################################################################
-   * Public getters
-   *##################################################################################*/
-
-  /**
-   * @return the begin address of a key region.
-   */
-  constexpr auto
-  GetKeysAddr() const  //
-      -> const uint8_t *
-  {
-    return keys_;
-  }
-
-  /**
-   * @return the begin address of a container region.
-   */
-  constexpr auto
-  GetContainersAddr() const  //
-      -> const Container *
-  {
-    return containers_;
-  }
-
-  /*####################################################################################
    * Public utilities
    *##################################################################################*/
 
   /**
    * @brief Search records by using a given key.
    *
-   * If this node has the given key as a partial key, this function sets a corresponding
-   * container to `out_container`.
-   *
    * @param partial_key a search key.
-   * @param out_container a container reference to output.
-   * @retval true if this node includes the given key.
-   * @retval false otherwise.
+   * @retval a container address if this node includes the given key.
+   * @retval nullptr otherwise.
    */
   auto
-  HasContainer(  //
-      const uint8_t partial_key,
-      Container *&out_container)  //
-      -> bool
+  SearchContainer(const uint8_t partial_key)  //
+      -> Container *
   {
     // perform sequential search
-    for (size_t i = 0; i < record_count_; ++i) {
+    Container *container = nullptr;
+    const auto rec_count = header_.GetRecordCount();
+    for (size_t i = 0; i < rec_count; ++i) {
       if (keys_[i] == partial_key) {
-        out_container = &(containers_[i]);
-        return true;
+        container = &(containers_[i]);
+        break;
       }
     }
-    return false;
+    return container;
   }
 
   /**
@@ -262,14 +249,14 @@ class Node4
   void
   InsertRecord(  //
       const uint8_t key,
-      const T &payload)
+      const T payload)
   {
-    static_assert(std::is_same_v<T, Payload> || std::is_same_v<T, Node *>);
-    assert(record_count_ <= node_type_);
+    const auto rec_count = header_.GetRecordCount();
+    assert(rec_count <= header_.GetNodeType());
 
-    keys_[record_count_] = key;
-    containers_[record_count_] = Container{payload};
-    ++record_count_;
+    keys_[rec_count] = key;
+    containers_[rec_count] = Container{payload};
+    header_.AddRecordCount();
   }
 
   /**
@@ -283,7 +270,8 @@ class Node4
       const uint8_t key,
       Node *child)
   {
-    for (size_t i = 0; i < record_count_; ++i) {
+    const auto rec_count = header_.GetRecordCount();
+    for (size_t i = 0; i < rec_count; ++i) {
       if (keys_[i] == key) {
         containers_[i] = Container{child};
         break;
@@ -295,18 +283,18 @@ class Node4
    * Public iterator utilities for range-based loops
    *##################################################################################*/
 
-  constexpr auto
-  begin() const  //
+  [[nodiscard]] constexpr auto
+  begin() const  // NOLINT
       -> Iterator
   {
     return Iterator{this, 0};
   }
 
-  constexpr auto
-  end() const  //
+  [[nodiscard]] constexpr auto
+  end() const  // NOLINT
       -> Iterator
   {
-    return Iterator{this, record_count_};
+    return Iterator{this, header_.GetRecordCount()};
   }
 
  private:
@@ -314,25 +302,8 @@ class Node4
    * Internal member variables
    *##################################################################################*/
 
-  /// the type of this node.
-  NodeType node_type_{k4};
-
-  /// the level of this node in an entire tree.
-  uint8_t level_{0};
-
-  /// the number of records (includes deleted ones) in this node.
-  uint8_t record_count_{0};
-
-  /// the number of deleted records.
-  uint8_t deleted_count_{0};
-
-  uint64_t : 0;
-
-  /// a compressed key.
-  CompressedKey prefix_{};
-
-  /// an embedded payload.
-  Container payload_{};
+  /// a node header
+  Header header_{kNode4};
 
   /// a key region.
   uint8_t keys_[4]{};
@@ -340,8 +311,6 @@ class Node4
   /// a container region.
   Container containers_[4]{};
 };
-
-static_assert(sizeof(Node4) == 64);
 
 }  // namespace dbgroup::index::art::component
 

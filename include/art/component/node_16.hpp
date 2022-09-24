@@ -19,6 +19,7 @@
 
 // local sources
 #include "common.hpp"
+#include "node_header.hpp"
 #include "payload_container.hpp"
 
 namespace dbgroup::index::art::component
@@ -36,6 +37,7 @@ class Node16
    *##################################################################################*/
 
   using Container = PayloadContainer<Payload>;
+  using Header = Node;
 
   /*####################################################################################
    * Public internal classes
@@ -90,7 +92,7 @@ class Node16
     operator!=(const Iterator &iter) const  //
         -> bool
     {
-      return node_ == iter.node_ && pos_ == iter.pos_;
+      return node_ != iter.node_ || pos_ != iter.pos_;
     }
 
     /**
@@ -132,10 +134,19 @@ class Node16
    *##################################################################################*/
 
   /**
-   * @brief Create a new node object with four records.
+   * @brief Create an expanded node with a capacity of 16.
    *
+   * @tparam Node4 a class of node with a capacity of 4.
+   * @param node_4 an original node with 4 records.
    */
-  constexpr Node16() = default;
+  template <class Node4>
+  explicit constexpr Node16(const Node4 *node_4)
+      : header_{kNode16, reinterpret_cast<const Header *>(node_4)}
+  {
+    for (auto [key, payload] : *node_4) {
+      InsertRecord(key, payload);
+    }
+  }
 
   Node16(const Node16 &) = delete;
   Node16(Node16 &&) = delete;
@@ -150,58 +161,30 @@ class Node16
   ~Node16() = default;
 
   /*####################################################################################
-   * Public getters
-   *##################################################################################*/
-
-  /**
-   * @return the begin address of a key region.
-   */
-  constexpr auto
-  GetKeysAddr()  //
-      -> uint8_t *
-  {
-    return keys_;
-  }
-
-  /**
-   * @return the begin address of a container region.
-   */
-  constexpr auto
-  GetContainersAddr()  //
-      -> Container *
-  {
-    return containers_;
-  }
-
-  /*####################################################################################
    * Public utilities
    *##################################################################################*/
 
   /**
    * @brief Search records by using a given key.
    *
-   * If this node has the given key as a partial key, this function sets a corresponding
-   * container to `out_container`.
-   *
    * @param partial_key a search key.
-   * @param out_container a container reference to output.
-   * @retval true if this node includes the given key.
-   * @retval false otherwise.
+   * @retval a container address if this node includes the given key.
+   * @retval nullptr otherwise.
    */
   auto
-  HasContainer(  //
-      const uint8_t partial_key,
-      Container *&out_container)  //
-      -> bool
+  SearchContainer(const uint8_t partial_key)  //
+      -> Container *
   {
     // perform sequential search
-    for (size_t i = 0; i < record_count_; ++i) {
+    Container *container = nullptr;
+    const auto rec_count = header_.GetRecordCount();
+    for (size_t i = 0; i < rec_count; ++i) {
       if (keys_[i] == partial_key) {
-        out_container = &(containers_[i]);
-        return true;
+        container = &(containers_[i]);
+        break;
       }
     }
-    return false;
+    return container;
   }
 
   /**
@@ -212,16 +195,18 @@ class Node16
    * @param key a partial key to be inserted.
    * @param payload a payload to be inserted.
    */
+  template <class T>
   void
   InsertRecord(  //
       const uint8_t key,
-      const Payload &payload)
+      const T payload)
   {
-    assert(record_count_ <= node_type_);
+    const auto rec_count = header_.GetRecordCount();
+    assert(rec_count <= header_.GetNodeType());
 
-    keys_[record_count_] = key;
-    containers_[record_count_] = Container{payload};
-    ++record_count_;
+    keys_[rec_count] = key;
+    containers_[rec_count] = Container{payload};
+    header_.AddRecordCount();
   }
 
   /**
@@ -235,7 +220,8 @@ class Node16
       const uint8_t key,
       Node *child)
   {
-    for (size_t i = 0; i < record_count_; ++i) {
+    const auto rec_count = header_.GetRecordCount();
+    for (size_t i = 0; i < rec_count; ++i) {
       if (keys_[i] == key) {
         containers_[i] = Container{child};
         break;
@@ -247,18 +233,18 @@ class Node16
    * Public iterator utilities for range-based loops
    *##################################################################################*/
 
-  constexpr auto
-  begin() const  //
+  [[nodiscard]] constexpr auto
+  begin() const  // NOLINT
       -> Iterator
   {
     return Iterator{this, 0};
   }
 
-  constexpr auto
-  end() const  //
+  [[nodiscard]] constexpr auto
+  end() const  // NOLINT
       -> Iterator
   {
-    return Iterator{this, record_count_};
+    return Iterator{this, header_.GetRecordCount()};
   }
 
  private:
@@ -266,31 +252,14 @@ class Node16
    * Internal member variables
    *##################################################################################*/
 
-  /// the type of this node.
-  NodeType node_type_{k16};
-
-  /// the level of this node in an entire tree.
-  uint8_t level_{0};
-
-  /// the number of records (includes deleted ones) in this node.
-  uint8_t record_count_{0};
-
-  /// the number of deleted records.
-  uint8_t deleted_count_{0};
-
-  uint64_t : 0;
-
-  /// a compressed key.
-  CompressedKey prefix_{};
-
-  /// an embedded payload.
-  Container payload_{};
+  /// a node header
+  Header header_{kNode16};
 
   /// a key region.
-  uint8_t keys_[16]{};
+  uint8_t keys_[k16]{};
 
   /// a container region.
-  Container containers_[16]{};
+  Container containers_[k16]{};
 };
 
 }  // namespace dbgroup::index::art::component

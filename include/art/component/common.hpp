@@ -33,10 +33,17 @@ namespace dbgroup::index::art::component
  *
  */
 enum NodeType : uint8_t {
-  k4 = 3,
-  k16 = 15,
-  k48 = 47,
-  k256 = 255,
+  kNode4 = 3,
+  kNode16 = 15,
+  kNode48 = 47,
+  kNode256 = 255,
+};
+
+enum BorderConstants {
+  k4 = 4,
+  k16 = 16,
+  k48 = 48,
+  k256 = 256,
 };
 
 /*######################################################################################
@@ -46,7 +53,7 @@ enum NodeType : uint8_t {
 struct CompressedKey {
   uint8_t length{0};
 
-  uint8_t key[7]{};
+  uint8_t key[7]{};  // NOLINT
 };
 
 /*######################################################################################
@@ -54,21 +61,25 @@ struct CompressedKey {
  *####################################################################################*/
 
 template <class Key>
-auto
+inline auto
 ConvertToBinaryKey(const Key &key)  //
-    -> uint8_t *
+    -> const uint8_t *
 {
-  return &key;
+  if constexpr (std::is_array_v<Key> || std::is_pointer_v<Key>) {
+    return reinterpret_cast<const uint8_t *>(key);
+  } else {
+    return reinterpret_cast<const uint8_t *>(&key);
+  }
 }
 
 template <>
-auto
+inline auto
 ConvertToBinaryKey<uint64_t>(const Key &key)  //
-    -> uint8_t *
+    -> const uint8_t *
 {
   thread_local uint64_t swapped{};
   swapped = bswap_64(key);
-  return reinterpret_cast<uint8_t *>(&swapped);
+  return reinterpret_cast<const uint8_t *>(&swapped);
 }
 
 }  // namespace dbgroup::index::art::component

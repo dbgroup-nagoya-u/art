@@ -14,4 +14,245 @@
  * limitations under the License.
  */
 
-#include "art/art.hpp"
+#include <memory>
+#include <tuple>
+
+#include "art/component/node_16.hpp"
+#include "art/component/node_256.hpp"
+#include "art/component/node_4.hpp"
+#include "art/component/node_48.hpp"
+
+// external libraries
+#include "gtest/gtest.h"
+
+namespace dbgroup::index::art::component::test
+{
+/*######################################################################################
+ * Fixture definitions
+ *####################################################################################*/
+
+class NodeFixture : public testing::Test
+{
+ protected:
+  /*####################################################################################
+   * Setup/Teardown
+   *##################################################################################*/
+
+  void
+  SetUp() override
+  {
+    auto *node_4 = new Node4{};
+    node_ = std::unique_ptr<Node>{reinterpret_cast<Node *>(node_4)};
+  }
+
+  void
+  TearDown() override
+  {
+    node_.reset(nullptr);
+  }
+
+  /*####################################################################################
+   * Utility functions
+   *##################################################################################*/
+
+  template <class BaseNode>
+  auto
+  GetNumberOfRecordInfo()  //
+      -> std::tuple<NodeType, size_t, size_t>
+  {
+    NodeType type{};
+    size_t base_rec_num{};
+    size_t filled_rec_num{};
+
+    if (std::is_same_v<BaseNode, Node4>) {
+      type = kNode16;
+      base_rec_num = 0;
+      filled_rec_num = k4;
+    } else if (std::is_same_v<BaseNode, Node16>) {
+      type = kNode48;
+      base_rec_num = k4;
+      filled_rec_num = k16;
+    } else if (std::is_same_v<BaseNode, Node48>) {
+      type = kNode256;
+      base_rec_num = k16;
+      filled_rec_num = k48;
+    } else {
+      base_rec_num = k48;
+      filled_rec_num = k256;
+    }
+
+    return {type, base_rec_num, filled_rec_num};
+  }
+
+  /*####################################################################################
+   * Verification functions
+   *##################################################################################*/
+
+  void
+  VerifyConstructor()
+  {
+    EXPECT_TRUE(node_->HasCapacity());
+    EXPECT_EQ(node_->GetNodeType(), kNode4);
+    EXPECT_EQ(node_->GetRecordCount(), 0);
+    EXPECT_EQ(node_->GetPrefixLength(), 0);
+    EXPECT_FALSE(node_->GetPayload());
+    auto *node_4 = reinterpret_cast<Node4 *>(node_.get());
+    for ([[maybe_unused]] auto &&i : *node_4) {
+      ASSERT_TRUE(true);  // the node must be empty
+    }
+  }
+
+  template <class BaseNode, class ExpandedNode>
+  void
+  VerifyExpandNode()
+  {
+    const auto [type, base_num, filled_num] = GetNumberOfRecordInfo<BaseNode>();
+    auto *node = node_.get();
+    auto *base_node = reinterpret_cast<BaseNode *>(node);
+
+    // fill the node
+    for (size_t i = 0; i < base_num; ++i) {
+      base_node->UpdateChild(i, node);
+    }
+    for (size_t i = base_num; i < filled_num; ++i) {
+      EXPECT_TRUE(node_->HasCapacity());
+      EXPECT_EQ(node_->GetRecordCount(), i);
+      base_node->InsertRecord(i, i);
+    }
+
+    // check the filled header
+    EXPECT_FALSE(node_->HasCapacity());
+    EXPECT_EQ(node_->GetRecordCount(), filled_num);
+
+    // read the filled records
+    for (size_t i = 0; i < filled_num; ++i) {
+      auto *container = base_node->SearchContainer(i);
+      ASSERT_NE(container, nullptr);
+      if (i < base_num) {
+        // check updated child pointers
+        EXPECT_TRUE(container->HasChild());
+        EXPECT_EQ(container->GetChild(), node);
+      } else {
+        // check inserted payloads
+        EXPECT_TRUE(container->HasPayload());
+        const auto &payload = container->GetPayload();
+        ASSERT_TRUE(payload);
+        EXPECT_EQ(payload.value(), i);
+      }
+    }
+
+    if constexpr (!std::is_same_v<BaseNode, Node256>) {
+      // create an expanded node
+      auto *expanded_node = new ExpandedNode{base_node};
+      node_.reset(reinterpret_cast<Node *>(expanded_node));
+      EXPECT_TRUE(node_->HasCapacity());
+      EXPECT_EQ(node_->GetNodeType(), type);
+      EXPECT_EQ(node_->GetRecordCount(), filled_num);
+      EXPECT_EQ(node_->GetPrefixLength(), 0);
+      EXPECT_FALSE(node_->GetPayload());
+      auto count = 0UL;
+      for (auto [key, container] : *expanded_node) {
+        EXPECT_EQ(key, count);
+        if (count < base_num) {
+          EXPECT_TRUE(container.HasChild());      // NOLINT
+          EXPECT_EQ(container.GetChild(), node);  // NOLINT
+        } else {
+          EXPECT_TRUE(container.HasPayload());           // NOLINT
+          const auto &payload = container.GetPayload();  // NOLINT
+          ASSERT_TRUE(payload);
+          EXPECT_EQ(payload.value(), count);
+        }
+        ++count;
+      }
+    }
+  }
+
+  static void
+  VerifyCreateNodesWithCompressedKey()
+  {
+    const char str_key[] = "0123456789abcde";
+    const auto *key = ConvertToBinaryKey(str_key);
+    const auto key_len = sizeof(str_key);
+    const Payload payload = 123;
+
+    // create two nodes with prefix keys
+    auto *node = Node4::CreateNodes(key, key_len, 0, payload);
+
+    // check the first node's header
+    EXPECT_EQ(node->GetNodeType(), kNode4);
+    EXPECT_EQ(node->GetRecordCount(), 1);
+    EXPECT_EQ(node->GetPrefixLength(), 7);
+    EXPECT_FALSE(node->GetPayload());
+
+    // get the child (second) node
+    auto *node_4 = reinterpret_cast<Node4 *>(node);
+    auto *container = node_4->SearchContainer(str_key[7]);  // NOLINT
+    EXPECT_TRUE(container->HasChild());
+
+    // check the second node's header
+    auto *child = container->GetChild();
+    EXPECT_EQ(child->GetNodeType(), kNode4);
+    EXPECT_EQ(child->GetRecordCount(), 1);
+    EXPECT_EQ(child->GetPrefixLength(), 7);
+    EXPECT_FALSE(child->GetPayload());
+
+    // check the embedded payload
+    node_4 = reinterpret_cast<Node4 *>(child);
+    container = node_4->SearchContainer(str_key[15]);  // NOLINT
+    EXPECT_TRUE(container->HasPayload());
+    const auto &out_payload = container->GetPayload();
+    ASSERT_TRUE(out_payload);
+    EXPECT_EQ(out_payload.value(), payload);
+
+    delete node;
+    delete child;
+  }
+
+  /*####################################################################################
+   * Internal member variables
+   *##################################################################################*/
+
+  std::unique_ptr<Node> node_{nullptr};
+};
+
+/*######################################################################################
+ * Test definitions
+ *####################################################################################*/
+
+TEST_F(NodeFixture, ConstructNode4AndCheckItsHeader)
+{  //
+  VerifyConstructor();
+}
+
+TEST_F(NodeFixture, ConstructNode16FromNode4WithBasicReadWriteOperations)
+{
+  VerifyExpandNode<Node4, Node16>();
+}
+
+TEST_F(NodeFixture, ConstructNode48FromNode16WithBasicReadWriteOperations)
+{
+  VerifyExpandNode<Node4, Node16>();
+  VerifyExpandNode<Node16, Node48>();
+}
+
+TEST_F(NodeFixture, ConstructNode256FromNode48WithBasicReadWriteOperations)
+{
+  VerifyExpandNode<Node4, Node16>();
+  VerifyExpandNode<Node16, Node48>();
+  VerifyExpandNode<Node48, Node256>();
+}
+
+TEST_F(NodeFixture, FillNode256WithBasicReadWriteOperations)
+{
+  VerifyExpandNode<Node4, Node16>();
+  VerifyExpandNode<Node16, Node48>();
+  VerifyExpandNode<Node48, Node256>();
+  VerifyExpandNode<Node256, Node>();
+}
+
+TEST_F(NodeFixture, CreateNode4WithCompressedKey)
+{  //
+  VerifyCreateNodesWithCompressedKey();
+}
+
+}  // namespace dbgroup::index::art::component::test

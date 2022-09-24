@@ -19,6 +19,7 @@
 
 // local sources
 #include "common.hpp"
+#include "node_header.hpp"
 #include "payload_container.hpp"
 
 namespace dbgroup::index::art::component
@@ -32,6 +33,7 @@ class Node256
    *##################################################################################*/
 
   using Container = PayloadContainer<Payload>;
+  using Header = Node;
 
   /*####################################################################################
    * Public internal classes
@@ -59,7 +61,7 @@ class Node256
         const size_t pos)
         : node_{node}, pos_{pos}
     {
-      while (pos_ < 256 && node_->containers_[pos_].IsEmpty()) {
+      while (pos_ < k256 && node_->containers_[pos_].IsEmpty()) {
         ++pos_;
       }
     }
@@ -89,7 +91,7 @@ class Node256
     operator!=(const Iterator &iter) const  //
         -> bool
     {
-      return node_ == iter.node_ && pos_ == iter.pos_;
+      return node_ != iter.node_ || pos_ != iter.pos_;
     }
 
     /**
@@ -99,7 +101,7 @@ class Node256
     operator++()  //
         -> Iterator &
     {
-      while (++pos_ < 256 && node_->containers_[pos_].IsEmpty()) {
+      while (++pos_ < k256 && node_->containers_[pos_].IsEmpty()) {
         // forward until the next key
       }
       return *this;
@@ -133,10 +135,19 @@ class Node256
    *##################################################################################*/
 
   /**
-   * @brief Create a new node object with four records.
+   * @brief Create an expanded node with a capacity of 256.
    *
+   * @tparam Node48 a class of node with a capacity of 48.
+   * @param node_48 an original node with 48 records.
    */
-  constexpr Node256() = default;
+  template <class Node48>
+  explicit constexpr Node256(const Node48 *node_48)
+      : header_{kNode256, reinterpret_cast<const Header *>(node_48)}
+  {
+    for (auto [key, payload] : *node_48) {
+      InsertRecord(key, payload);
+    }
+  }
 
   Node256(const Node256 &) = delete;
   Node256(Node256 &&) = delete;
@@ -157,22 +168,16 @@ class Node256
   /**
    * @brief Search records by using a given key.
    *
-   * If this node has the given key as a partial key, this function sets a corresponding
-   * container to `out_container`.
-   *
    * @param partial_key a search key.
-   * @param out_container a container reference to output.
-   * @retval true if this node includes the given key.
-   * @retval false otherwise.
+   * @retval a container address if this node includes the given key.
+   * @retval nullptr otherwise.
    */
   auto
-  HasContainer(  //
-      const uint8_t partial_key,
-      Container *&out_container)  //
-      -> bool
+  SearchContainer(const uint8_t partial_key)  //
+      -> Container *
   {
-    out_container = &(containers_[partial_key]);
-    return !out_container->IsEmpty();
+    auto *container = &(containers_[partial_key]);
+    return (container->IsEmpty()) ? nullptr : container;
   }
 
   /**
@@ -187,13 +192,13 @@ class Node256
   void
   InsertRecord(  //
       const uint8_t key,
-      const T &payload)
+      const T payload)
   {
-    static_assert(std::is_same_v<T, Payload> || std::is_same_v<T, Node *>);
-    assert(record_count_ <= node_type_);
+    const auto rec_count = header_.GetRecordCount();
+    assert(rec_count <= header_.GetNodeType());
 
     containers_[key] = Container{payload};
-    ++record_count_;
+    header_.AddRecordCount();
   }
 
   /**
@@ -214,18 +219,18 @@ class Node256
    * Public iterator utilities for range-based loops
    *##################################################################################*/
 
-  constexpr auto
-  begin() const  //
+  [[nodiscard]] constexpr auto
+  begin() const  // NOLINT
       -> Iterator
   {
     return Iterator{this, 0};
   }
 
-  constexpr auto
-  end() const  //
+  [[nodiscard]] constexpr auto
+  end() const  // NOLINT
       -> Iterator
   {
-    return Iterator{this, 256};
+    return Iterator{this, k256};
   }
 
  private:
@@ -233,28 +238,11 @@ class Node256
    * Internal member variables
    *##################################################################################*/
 
-  /// the type of this node.
-  NodeType node_type_{k256};
-
-  /// the level of this node in an entire tree.
-  uint8_t level_{0};
-
-  /// the number of records (includes deleted ones) in this node.
-  uint8_t record_count_{0};
-
-  /// the number of deleted records.
-  uint8_t deleted_count_{0};
-
-  uint64_t : 0;
-
-  /// a compressed key.
-  CompressedKey prefix_{};
-
-  /// an embedded payload.
-  Container payload_{};
+  /// a node header
+  Header header_{kNode256};
 
   /// a container region.
-  Container containers_[256]{};
+  Container containers_[k256]{};
 };
 
 }  // namespace dbgroup::index::art::component

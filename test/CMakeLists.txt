@@ -77,4 +77,5 @@ function(ADD_ART_TEST ART_TEST_TARGET)
 endfunction()
 
 # add unit tests to build targets
+ADD_ART_TEST("node_header_test")
 ADD_ART_TEST("node_test")
