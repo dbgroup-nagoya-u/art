@@ -23,6 +23,7 @@
 namespace dbgroup::index::art::component
 {
 
+template <class Payload>
 class NodeHeader
 {
  public:

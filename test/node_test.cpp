@@ -38,7 +38,12 @@ class NodeFixture : public testing::Test
    * Type aliases
    *##################################################################################*/
 
-  using Node = NodeHeader;
+  using Payload = uint64_t;
+  using Node_t = NodeHeader<Payload>;
+  using Node4_t = Node4<Payload>;
+  using Node16_t = Node16<Payload>;
+  using Node48_t = Node48<Payload>;
+  using Node256_t = Node256<Payload>;
 
   /*####################################################################################
    * Setup/Teardown
@@ -47,8 +52,8 @@ class NodeFixture : public testing::Test
   void
   SetUp() override
   {
-    auto *node_4 = new Node4{};
-    node_ = std::unique_ptr<Node>{reinterpret_cast<Node *>(node_4)};
+    auto *node_4 = new Node4_t{};
+    node_ = std::unique_ptr<Node_t>{reinterpret_cast<Node_t *>(node_4)};
   }
 
   void
@@ -70,15 +75,15 @@ class NodeFixture : public testing::Test
     size_t base_rec_num{};
     size_t filled_rec_num{};
 
-    if (std::is_same_v<BaseNode, Node4>) {
+    if (std::is_same_v<BaseNode, Node4_t>) {
       type = kNode16;
       base_rec_num = 0;
       filled_rec_num = k4;
-    } else if (std::is_same_v<BaseNode, Node16>) {
+    } else if (std::is_same_v<BaseNode, Node16_t>) {
       type = kNode48;
       base_rec_num = k4;
       filled_rec_num = k16;
-    } else if (std::is_same_v<BaseNode, Node48>) {
+    } else if (std::is_same_v<BaseNode, Node48_t>) {
       type = kNode256;
       base_rec_num = k16;
       filled_rec_num = k48;
@@ -102,7 +107,7 @@ class NodeFixture : public testing::Test
     EXPECT_EQ(node_->GetRecordCount(), 0);
     EXPECT_EQ(node_->GetPrefixLength(), 0);
     EXPECT_FALSE(node_->GetPayload());
-    auto *node_4 = reinterpret_cast<Node4 *>(node_.get());
+    auto *node_4 = reinterpret_cast<Node4_t *>(node_.get());
     for ([[maybe_unused]] auto &&i : *node_4) {
       ASSERT_TRUE(true);  // the node must be empty
     }
@@ -147,10 +152,10 @@ class NodeFixture : public testing::Test
       }
     }
 
-    if constexpr (!std::is_same_v<BaseNode, Node256>) {
+    if constexpr (!std::is_same_v<BaseNode, Node256_t>) {
       // create an expanded node
       auto *expanded_node = new ExpandedNode{base_node};
-      node_.reset(reinterpret_cast<Node *>(expanded_node));
+      node_.reset(reinterpret_cast<Node_t *>(expanded_node));
       EXPECT_TRUE(node_->HasCapacity());
       EXPECT_EQ(node_->GetNodeType(), type);
       EXPECT_EQ(node_->GetRecordCount(), filled_num);
@@ -182,7 +187,7 @@ class NodeFixture : public testing::Test
     const Payload payload = 123;
 
     // create two nodes with prefix keys
-    auto *node = Node4::CreateNodes(key, key_len, 0, payload);
+    auto *node = Node4_t::CreateNodes(key, key_len, 0, payload);
 
     // check the first node's header
     EXPECT_EQ(node->GetNodeType(), kNode4);
@@ -191,7 +196,7 @@ class NodeFixture : public testing::Test
     EXPECT_FALSE(node->GetPayload());
 
     // get the child (second) node
-    auto *node_4 = reinterpret_cast<Node4 *>(node);
+    auto *node_4 = reinterpret_cast<Node4_t *>(node);
     auto *container = node_4->SearchContainer(str_key[7]);  // NOLINT
     EXPECT_TRUE(container->HasChild());
 
@@ -203,7 +208,7 @@ class NodeFixture : public testing::Test
     EXPECT_FALSE(child->GetPayload());
 
     // check the embedded payload
-    node_4 = reinterpret_cast<Node4 *>(child);
+    node_4 = reinterpret_cast<Node4_t *>(child);
     container = node_4->SearchContainer(str_key[15]);  // NOLINT
     EXPECT_TRUE(container->HasPayload());
     const auto &out_payload = container->GetPayload();
@@ -218,7 +223,7 @@ class NodeFixture : public testing::Test
    * Internal member variables
    *##################################################################################*/
 
-  std::unique_ptr<Node> node_{nullptr};
+  std::unique_ptr<Node_t> node_{nullptr};
 };
 
 /*######################################################################################
@@ -232,28 +237,28 @@ TEST_F(NodeFixture, ConstructNode4AndCheckItsHeader)
 
 TEST_F(NodeFixture, ConstructNode16FromNode4WithBasicReadWriteOperations)
 {
-  VerifyExpandNode<Node4, Node16>();
+  VerifyExpandNode<Node4_t, Node16_t>();
 }
 
 TEST_F(NodeFixture, ConstructNode48FromNode16WithBasicReadWriteOperations)
 {
-  VerifyExpandNode<Node4, Node16>();
-  VerifyExpandNode<Node16, Node48>();
+  VerifyExpandNode<Node4_t, Node16_t>();
+  VerifyExpandNode<Node16_t, Node48_t>();
 }
 
 TEST_F(NodeFixture, ConstructNode256FromNode48WithBasicReadWriteOperations)
 {
-  VerifyExpandNode<Node4, Node16>();
-  VerifyExpandNode<Node16, Node48>();
-  VerifyExpandNode<Node48, Node256>();
+  VerifyExpandNode<Node4_t, Node16_t>();
+  VerifyExpandNode<Node16_t, Node48_t>();
+  VerifyExpandNode<Node48_t, Node256_t>();
 }
 
 TEST_F(NodeFixture, FillNode256WithBasicReadWriteOperations)
 {
-  VerifyExpandNode<Node4, Node16>();
-  VerifyExpandNode<Node16, Node48>();
-  VerifyExpandNode<Node48, Node256>();
-  VerifyExpandNode<Node256, Node>();
+  VerifyExpandNode<Node4_t, Node16_t>();
+  VerifyExpandNode<Node16_t, Node48_t>();
+  VerifyExpandNode<Node48_t, Node256_t>();
+  VerifyExpandNode<Node256_t, Node_t>();
 }
 
 TEST_F(NodeFixture, CreateNode4WithCompressedKey)

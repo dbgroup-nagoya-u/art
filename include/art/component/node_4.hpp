@@ -26,9 +26,11 @@ namespace dbgroup::index::art::component
 {
 
 /**
- * @brief A class to represent nodes with four records.
+ * @brief A class for representing nodes with a capacity of 4.
  *
+ * @tparam Payload a payload class to be retained.
  */
+template <class Payload>
 class Node4
 {
  public:
@@ -37,7 +39,7 @@ class Node4
    *##################################################################################*/
 
   using Container = PayloadContainer<Payload>;
-  using Node = NodeHeader;
+  using Node = NodeHeader<Payload>;
   using Header = Node;
 
   /*####################################################################################

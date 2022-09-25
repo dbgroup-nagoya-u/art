@@ -25,6 +25,12 @@
 namespace dbgroup::index::art::component
 {
 
+/**
+ * @brief A class for representing nodes with a capacity of 256.
+ *
+ * @tparam Payload a payload class to be retained.
+ */
+template <class Payload>
 class Node256
 {
  public:
@@ -33,7 +39,7 @@ class Node256
    *##################################################################################*/
 
   using Container = PayloadContainer<Payload>;
-  using Node = NodeHeader;
+  using Node = NodeHeader<Payload>;
   using Header = Node;
 
   /*####################################################################################

@@ -26,6 +26,7 @@ namespace dbgroup::index::art::component
 {
 
 /// forward declaration for reinterpret_cast.
+template <class Payload>
 class NodeHeader;
 
 /**
@@ -39,7 +40,7 @@ union PayloadContainer {
    * Type aliases
    *##################################################################################*/
 
-  using Node = NodeHeader;
+  using Node = NodeHeader<Payload>;
 
   /*####################################################################################
    * Public constructors

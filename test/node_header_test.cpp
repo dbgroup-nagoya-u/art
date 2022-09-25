@@ -36,7 +36,7 @@ class NodeHeaderFixture : public testing::Test
 
   using Payload = uint64_t;
   using Container = PayloadContainer<Payload>;
-  using Header = NodeHeader;
+  using Header = NodeHeader<Payload>;
 
   /*####################################################################################
    * Setup/Teardown

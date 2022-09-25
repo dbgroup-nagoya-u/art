@@ -27,10 +27,6 @@
 
 namespace dbgroup::index::art
 {
-// temp
-using Key = uint64_t;
-using Payload = uint64_t;
-
 /*######################################################################################
  * Global enum and constants
  *####################################################################################*/
@@ -66,7 +62,7 @@ ConvertToBinaryKey(const Key &key)  //
 
 template <>
 inline auto
-ConvertToBinaryKey<uint64_t>(const Key &key)  //
+ConvertToBinaryKey<uint64_t>(const uint64_t &key)  //
     -> const uint8_t *
 {
   thread_local uint64_t swapped{};
