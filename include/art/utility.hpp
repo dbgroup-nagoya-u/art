@@ -17,6 +17,8 @@
 #ifndef ART_UTILITY_HPP
 #define ART_UTILITY_HPP
 
+#include <byteswap.h>
+
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -44,6 +46,32 @@ enum ReturnCode {
 
 /// The maximum size of variable-length data.
 constexpr size_t kMaxVarLenDataSize = ART_MAX_VARLEN_DATA_SIZE;
+
+/*######################################################################################
+ * Global utilities
+ *####################################################################################*/
+
+template <class Key>
+inline auto
+ConvertToBinaryKey(const Key &key)  //
+    -> const uint8_t *
+{
+  if constexpr (std::is_array_v<Key> || std::is_pointer_v<Key>) {
+    return reinterpret_cast<const uint8_t *>(key);
+  } else {
+    return reinterpret_cast<const uint8_t *>(&key);
+  }
+}
+
+template <>
+inline auto
+ConvertToBinaryKey<uint64_t>(const Key &key)  //
+    -> const uint8_t *
+{
+  thread_local uint64_t swapped{};
+  swapped = bswap_64(key);
+  return reinterpret_cast<const uint8_t *>(&swapped);
+}
 
 }  // namespace dbgroup::index::art
 

@@ -73,7 +73,7 @@ class Art
       const size_t key_len = sizeof(Key))  //
       -> std::optional<Payload>
   {
-    const auto *binary_key = component::ConvertToBinaryKey(key);
+    const auto *binary_key = ConvertToBinaryKey(key);
     auto &&stack = SearchTargetNode(binary_key, key_len);
     auto [node, offset] = stack.back();
     if (offset < key_len - 1) return std::nullopt;  // prefix matching failed
@@ -144,7 +144,7 @@ class Art
       const size_t key_len = sizeof(Key))  //
       -> ReturnCode
   {
-    const auto *binary_key = component::ConvertToBinaryKey(key);
+    const auto *binary_key = ConvertToBinaryKey(key);
     auto &&stack = SearchTargetNode(binary_key, key_len);
     auto [node, offset] = stack.back();
     if (offset < key_len - 1) {

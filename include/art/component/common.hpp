@@ -17,8 +17,6 @@
 #ifndef ART_COMPONENT_COMMON_HPP
 #define ART_COMPONENT_COMMON_HPP
 
-#include <byteswap.h>
-
 // local sources
 #include "art/utility.hpp"
 
@@ -39,7 +37,7 @@ enum NodeType : uint8_t {
   kNode256 = 255,
 };
 
-enum BorderConstants {
+enum BorderConstants : size_t {
   k4 = 4,
   k16 = 16,
   k48 = 48,
@@ -55,32 +53,6 @@ struct CompressedKey {
 
   uint8_t key[7]{};  // NOLINT
 };
-
-/*######################################################################################
- * Global utilities
- *####################################################################################*/
-
-template <class Key>
-inline auto
-ConvertToBinaryKey(const Key &key)  //
-    -> const uint8_t *
-{
-  if constexpr (std::is_array_v<Key> || std::is_pointer_v<Key>) {
-    return reinterpret_cast<const uint8_t *>(key);
-  } else {
-    return reinterpret_cast<const uint8_t *>(&key);
-  }
-}
-
-template <>
-inline auto
-ConvertToBinaryKey<uint64_t>(const Key &key)  //
-    -> const uint8_t *
-{
-  thread_local uint64_t swapped{};
-  swapped = bswap_64(key);
-  return reinterpret_cast<const uint8_t *>(&swapped);
-}
 
 }  // namespace dbgroup::index::art::component
 
