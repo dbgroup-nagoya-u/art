@@ -26,7 +26,7 @@ namespace dbgroup::index::art::component
 {
 
 /// forward declaration for reinterpret_cast.
-class Node;
+class NodeHeader;
 
 /**
  * @brief A union for representing embedded node pointers and payloads.
@@ -35,6 +35,12 @@ class Node;
  */
 template <class Payload>
 union PayloadContainer {
+  /*####################################################################################
+   * Type aliases
+   *##################################################################################*/
+
+  using Node = NodeHeader;
+
   /*####################################################################################
    * Public constructors
    *##################################################################################*/

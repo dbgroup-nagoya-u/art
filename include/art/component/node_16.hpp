@@ -37,6 +37,7 @@ class Node16
    *##################################################################################*/
 
   using Container = PayloadContainer<Payload>;
+  using Node = NodeHeader;
   using Header = Node;
 
   /*####################################################################################
@@ -201,9 +202,9 @@ class Node16
       const uint8_t key,
       const T payload)
   {
-    const auto rec_count = header_.GetRecordCount();
-    assert(rec_count <= header_.GetNodeType());
+    assert(header_.HasCapacity());
 
+    const auto rec_count = header_.GetRecordCount();
     keys_[rec_count] = key;
     containers_[rec_count] = Container{payload};
     header_.AddRecordCount();
@@ -252,8 +253,8 @@ class Node16
    * Internal member variables
    *##################################################################################*/
 
-  /// a node header
-  Header header_{kNode16};
+  /// a node header.
+  Header header_{};
 
   /// a key region.
   uint8_t keys_[k16]{};

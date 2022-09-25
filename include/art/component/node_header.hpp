@@ -23,7 +23,7 @@
 namespace dbgroup::index::art::component
 {
 
-class Node
+class NodeHeader
 {
  public:
   /*####################################################################################
@@ -36,59 +36,106 @@ class Node
    * Public constructors and assignment operators
    *##################################################################################*/
 
-  explicit constexpr Node(const NodeType type) : node_type_{type} {}
+  /**
+   * @brief Create an empty Node4 header.
+   *
+   */
+  constexpr NodeHeader()
+      : node_type_{kNode4}, is_removed_{0}, record_count_{0}, deleted_count_{0}, level_{0}
+  {
+  }
 
-  constexpr Node(  //
+  /**
+   * @brief Create an expanded node header.
+   *
+   * @param type the expanded node type.
+   * @param orig_node a node pointer before expansion.
+   */
+  constexpr NodeHeader(  //
       const NodeType type,
-      const Node *orig_node)
+      const NodeHeader *orig_node)
       : node_type_{type},
+        is_removed_{0},
+        record_count_{0},
+        deleted_count_{0},
         level_{orig_node->level_},
         prefix_{orig_node->prefix_},
         payload_{orig_node->payload_}
   {
   }
 
-  Node(  //
+  /**
+   * @brief Create a Node4 header with a given prefix.
+   *
+   * @param key an original key.
+   * @param offset an offset to a prefix.
+   * @param match_len the length of a prefix.
+   */
+  NodeHeader(  //
       const uint8_t *key,
       const size_t offset,
       const size_t match_len)
-      : level_{static_cast<uint8_t>(offset)}
+      : node_type_{kNode4},
+        is_removed_{0},
+        record_count_{0},
+        deleted_count_{0},
+        level_{static_cast<uint8_t>(offset)}
   {
     // set a key prefix
     prefix_.length = match_len;
     memcpy(prefix_.key, &(key[offset]), match_len);
   }
 
-  Node(const Node &) = default;
-  Node(Node &&) noexcept = default;
+  NodeHeader(const NodeHeader &) = default;
+  NodeHeader(NodeHeader &&) noexcept = default;
 
-  auto operator=(const Node &) -> Node & = default;
-  auto operator=(Node &&) noexcept -> Node & = default;
+  auto operator=(const NodeHeader &) -> NodeHeader & = default;
+  auto operator=(NodeHeader &&) noexcept -> NodeHeader & = default;
 
   /*####################################################################################
    * Public destructors
    *##################################################################################*/
 
-  ~Node() = default;
+  ~NodeHeader() = default;
 
   /*####################################################################################
    * Public getters
    *##################################################################################*/
 
+  /**
+   * @retval true if this node has free space for a new record.
+   * @retval false otherwise.
+   */
   [[nodiscard]] constexpr auto
   HasCapacity() const  //
       -> bool
   {
-    return record_count_ <= node_type_;
+    switch (GetNodeType()) {
+      case kNode4:
+        return record_count_ < k4;
+      case kNode16:
+        return record_count_ < k16;
+      case kNode48:
+        return record_count_ < k48;
+      case kNode256:
+      default:
+        return record_count_ < k256;
+    }
   }
 
+  /**
+   * @return a node type (kNode4/16/48/256).
+   */
   [[nodiscard]] constexpr auto
   GetNodeType() const  //
       -> NodeType
   {
-    return node_type_;
+    return static_cast<NodeType>(node_type_);
   }
 
+  /**
+   * @return the number of records in this node (includes deleted ones).
+   */
   [[nodiscard]] constexpr auto
   GetRecordCount() const  //
       -> size_t
@@ -96,6 +143,9 @@ class Node
     return record_count_;
   }
 
+  /**
+   * @return the length of a prefix-key.
+   */
   [[nodiscard]] constexpr auto
   GetPrefixLength() const  //
       -> size_t
@@ -103,6 +153,10 @@ class Node
     return prefix_.length;
   }
 
+  /**
+   * @param pos the position to be extracted.
+   * @return a partial prefix-key.
+   */
   [[nodiscard]] constexpr auto
   GetPrefixAt(const size_t pos) const  //
       -> uint8_t
@@ -110,6 +164,10 @@ class Node
     return prefix_.key[pos];
   }
 
+  /**
+   * @retval an embedded payload if exist.
+   * @retval std::nullopt otherwise.
+   */
   [[nodiscard]] constexpr auto
   GetPayload() const  //
       -> std::optional<Payload>
@@ -121,12 +179,21 @@ class Node
    * Public setters
    *##################################################################################*/
 
+  /**
+   * @brief Increment the number of records in this node.
+   *
+   */
   void
   AddRecordCount()
   {
     ++record_count_;
   }
 
+  /**
+   * @brief Reduce the prefix-key.
+   *
+   * @param reduce_len the length of reduction.
+   */
   void
   ReducePrefix(const size_t reduce_len)
   {
@@ -134,12 +201,24 @@ class Node
     memmove(&(prefix_.key[0]), &(prefix_.key[reduce_len]), prefix_.length);
   }
 
+  /**
+   * @brief Set a given payload into this header.
+   *
+   * @param payload a payload to be embedded.
+   */
   constexpr void
   SetPayload(const Payload payload)
   {
     payload_.SetPayload(payload);
   }
 
+  /**
+   * @brief Set a given payload if this header does not have any values.
+   *
+   * @param payload a payload to be embedded.
+   * @retval kSuccess if the payload has been embedded.
+   * @retval kKeyExist otherwise.
+   */
   constexpr auto
   SetPayloadIfEmpty(const Payload payload)  //
       -> ReturnCode
@@ -151,6 +230,17 @@ class Node
    * Public utilities
    *##################################################################################*/
 
+  /**
+   * @brief Check a given key and the embedded key have the same prefix.
+   *
+   * Note that a given offset is incremented if the keys have the same prefix.
+   *
+   * @param key an original key.
+   * @param key_len the length of the key.
+   * @param offset an offset to the start position.
+   * @retval true if the keys have the same prefix.
+   * @retval false otherwise.
+   */
   auto
   CompressedKeyHasSamePrifixWith(  //
       const uint8_t *key,
@@ -167,6 +257,12 @@ class Node
     return false;
   }
 
+  /**
+   * @param key an original key.
+   * @param key_len the length of the key.
+   * @param offset an offset to the start position.
+   * @return the matching length of a given key and the embedded key.
+   */
   constexpr auto
   GetMatchLengthWithPrefix(  //
       const uint8_t *key,
@@ -192,18 +288,21 @@ class Node
    *##################################################################################*/
 
   /// the type of this node.
-  NodeType node_type_{kNode4};
+  uint32_t node_type_ : 2;
 
-  /// the number of deleted records.
-  uint8_t deleted_count_{0};
+  /// a flag for indicating this node has been removed.
+  uint32_t is_removed_ : 1;
 
   /// the number of records (includes deleted ones) in this node.
-  uint16_t record_count_{0};
+  uint32_t record_count_ : 9;
+
+  /// the number of deleted records.
+  uint32_t deleted_count_ : 8;
 
   /// the level of this node in an entire tree.
-  uint8_t level_{0};
+  uint32_t level_ : 12;
 
-  uint64_t : 0;
+  uint64_t : 0;  // lock region.
 
   /// a compressed key.
   CompressedKey prefix_{};

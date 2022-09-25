@@ -14,4 +14,92 @@
  * limitations under the License.
  */
 
-#include "art/art.hpp"
+#include "art/component/node_header.hpp"
+
+#include <memory>
+
+// external libraries
+#include "gtest/gtest.h"
+
+namespace dbgroup::index::art::component::test
+{
+/*######################################################################################
+ * Fixture definitions
+ *####################################################################################*/
+
+class NodeHeaderFixture : public testing::Test
+{
+ protected:
+  /*####################################################################################
+   * Type aliases
+   *##################################################################################*/
+
+  using Payload = uint64_t;
+  using Container = PayloadContainer<Payload>;
+  using Header = NodeHeader;
+
+  /*####################################################################################
+   * Setup/Teardown
+   *##################################################################################*/
+
+  void
+  SetUp() override
+  {
+  }
+
+  void
+  TearDown() override
+  {
+  }
+};
+
+/*######################################################################################
+ * Test definitions
+ *####################################################################################*/
+
+TEST_F(NodeHeaderFixture, PayloadSettersGettersPerformCorrectly)
+{
+  const Payload old_payload{123};
+  const Payload new_payload{234};
+  auto &&header = std::make_unique<Header>();
+
+  EXPECT_FALSE(header->GetPayload());
+
+  EXPECT_EQ(header->SetPayloadIfEmpty(old_payload), kSuccess);
+  auto &&payload = header->GetPayload();
+  EXPECT_TRUE(payload);
+  EXPECT_EQ(payload.value(), old_payload);
+
+  EXPECT_EQ(header->SetPayloadIfEmpty(new_payload), kKeyExist);
+  payload = header->GetPayload();
+  EXPECT_TRUE(payload);
+  EXPECT_EQ(payload.value(), old_payload);
+
+  header->SetPayload(new_payload);
+  payload = header->GetPayload();
+  EXPECT_TRUE(payload);
+  EXPECT_EQ(payload.value(), new_payload);
+}
+
+TEST_F(NodeHeaderFixture, PrefixModifiersPerformCorrectly)
+{
+  const char str_key[] = "0123456789abcde";
+  const auto *key = ConvertToBinaryKey(str_key);
+  const auto base_len = 7;
+  const auto reduce_len = 4;
+  const auto modified_len = base_len - reduce_len;
+
+  auto &&header = std::make_unique<Header>(key, 0, base_len);
+  EXPECT_EQ(header->GetPrefixLength(), base_len);
+  for (size_t i = 0; i < base_len; ++i) {
+    EXPECT_EQ(header->GetPrefixAt(i), key[i]);
+  }
+
+  header->ReducePrefix(reduce_len);
+  EXPECT_EQ(header->GetPrefixLength(), modified_len);
+  for (size_t i = 0; i < modified_len; ++i) {
+    EXPECT_EQ(header->GetPrefixAt(i), key[reduce_len + i]);
+  }
+}
+
+}  // namespace dbgroup::index::art::component::test

@@ -27,16 +27,20 @@ namespace dbgroup::index::art::component
  *####################################################################################*/
 
 /**
- * @brief The type of nodes (the number of maximum records in each node).
+ * @brief The type of nodes.
  *
  */
-enum NodeType : uint8_t {
-  kNode4 = 3,
-  kNode16 = 15,
-  kNode48 = 47,
-  kNode256 = 255,
+enum NodeType : uint32_t {
+  kNode4,
+  kNode16,
+  kNode48,
+  kNode256,
 };
 
+/**
+ * @brief The maximum capacities of each node type.
+ *
+ */
 enum BorderConstants : size_t {
   k4 = 4,
   k16 = 16,
@@ -48,9 +52,15 @@ enum BorderConstants : size_t {
  * Global classes
  *####################################################################################*/
 
+/**
+ * @brief A struct for representing embedded prefixes.
+ *
+ */
 struct CompressedKey {
+  /// the length of this prefix.
   uint8_t length{0};
 
+  /// an actual prefix data.
   uint8_t key[7]{};  // NOLINT
 };
 

@@ -32,7 +32,8 @@ class PayloadContainerFixture : public testing::Test
    * Type aliases
    *##################################################################################*/
 
-  using Container = PayloadContainer<uint64_t>;
+  using Payload = uint64_t;
+  using Container = PayloadContainer<Payload>;
 
   /*####################################################################################
    * Setup/Teardown
@@ -77,7 +78,7 @@ TEST_F(PayloadContainerFixture, ContainerWithNodePointerHasChild)
 
 TEST_F(PayloadContainerFixture, ContainerWithPayloadHasPayload)
 {
-  const uint64_t actual_payload{123};
+  const Payload actual_payload{123};
   const Container payload_container{actual_payload};
 
   EXPECT_FALSE(payload_container.IsEmpty());
@@ -90,8 +91,8 @@ TEST_F(PayloadContainerFixture, ContainerWithPayloadHasPayload)
 
 TEST_F(PayloadContainerFixture, PayloadSettersUpdatePayloadValue)
 {
-  const uint64_t old_payload{123};
-  const uint64_t new_payload{234};
+  const Payload old_payload{123};
+  const Payload new_payload{234};
   Container payload_container{};
 
   EXPECT_EQ(payload_container.SetPayloadIfEmpty(old_payload), kSuccess);

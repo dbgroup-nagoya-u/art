@@ -38,7 +38,7 @@ class Art
 
   using NodeType = component::NodeType;
   using Container = component::PayloadContainer<Payload>;
-  using Node = component::Node;
+  using Node = component::NodeHeader;
   using Node4 = component::Node4;
   using Node16 = component::Node16;
   using Node48 = component::Node48;

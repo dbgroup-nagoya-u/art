@@ -33,6 +33,7 @@ class Node256
    *##################################################################################*/
 
   using Container = PayloadContainer<Payload>;
+  using Node = NodeHeader;
   using Header = Node;
 
   /*####################################################################################
@@ -194,8 +195,7 @@ class Node256
       const uint8_t key,
       const T payload)
   {
-    const auto rec_count = header_.GetRecordCount();
-    assert(rec_count <= header_.GetNodeType());
+    assert(header_.HasCapacity());
 
     containers_[key] = Container{payload};
     header_.AddRecordCount();
@@ -238,8 +238,8 @@ class Node256
    * Internal member variables
    *##################################################################################*/
 
-  /// a node header
-  Header header_{kNode256};
+  /// a node header.
+  Header header_{};
 
   /// a container region.
   Container containers_[k256]{};

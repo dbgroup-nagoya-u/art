@@ -33,6 +33,7 @@ class Node48
    *##################################################################################*/
 
   using Container = PayloadContainer<Payload>;
+  using Node = NodeHeader;
   using Header = Node;
 
   /*####################################################################################
@@ -195,9 +196,9 @@ class Node48
       const uint8_t key,
       const T payload)
   {
-    const auto rec_count = header_.GetRecordCount();
-    assert(rec_count <= header_.GetNodeType());
+    assert(header_.HasCapacity());
 
+    const auto rec_count = header_.GetRecordCount();
     indexes_[key] = rec_count;
     containers_[rec_count] = Container{payload};
     header_.AddRecordCount();
@@ -241,8 +242,8 @@ class Node48
    * Internal member variables
    *##################################################################################*/
 
-  /// a node header
-  Header header_{kNode48};
+  /// a node header.
+  Header header_{};
 
   /// a key region.
   int8_t indexes_[k256]{};
