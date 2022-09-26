@@ -125,6 +125,28 @@ class NodeHeader
   }
 
   /**
+   * @retval true if this node can shrink to a smaller one.
+   * @retval false otherwise.
+   */
+  [[nodiscard]] constexpr auto
+  CanShrink() const  //
+      -> bool
+  {
+    const size_t actual_rec_count = record_count_ - deleted_count_;
+    switch (GetNodeType()) {
+      case kNode4:
+        return actual_rec_count == 0;
+      case kNode16:
+        return actual_rec_count <= k4;
+      case kNode48:
+        return actual_rec_count <= k16;
+      case kNode256:
+      default:
+        return actual_rec_count <= k48;
+    }
+  }
+
+  /**
    * @return a node type (kNode4/16/48/256).
    */
   [[nodiscard]] constexpr auto
@@ -184,10 +206,20 @@ class NodeHeader
    * @brief Increment the number of records in this node.
    *
    */
-  void
+  constexpr void
   AddRecordCount()
   {
     ++record_count_;
+  }
+
+  /**
+   * @brief Increment the number of records in this node.
+   *
+   */
+  constexpr void
+  AddDeletedCount(const int64_t diff)
+  {
+    deleted_count_ += diff;
   }
 
   /**
@@ -239,8 +271,19 @@ class NodeHeader
   UpdatePayloadIfExist(const Payload payload)  //
       -> ReturnCode
   {
-    if (!payload_.HasPayload()) return kKeyNotExist;  // NOLINT
-    payload_.SetPayload(payload);
+    return payload_.UpdatePayloadIfExist(payload);
+  }
+
+  /**
+   * @retval kSuccess if the payload has been deleted.
+   * @retval kKeyNotExist otherwise.
+   */
+  constexpr auto
+  DeletePayloadIfExist()  //
+      -> ReturnCode
+  {
+    if (payload_.IsEmpty()) return kKeyNotExist;  // NOLINT
+    payload_ = Container{};
     return kSuccess;
   }
 

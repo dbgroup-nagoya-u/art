@@ -68,8 +68,10 @@ class Node48
         const size_t pos)
         : node_{node}, pos_{pos}
     {
-      while (pos_ < k256 && node_->indexes_[pos_] < 0) {
-        ++pos_;
+      for (auto idx = node_->indexes_[pos_];
+           pos_ < k256 && (idx < 0 || node_->containers_[idx].IsEmpty());
+           ++pos_, idx = node_->indexes_[pos_]) {
+        // forward until the next not empty key
       }
     }
 
@@ -108,8 +110,10 @@ class Node48
     operator++()  //
         -> Iterator &
     {
-      while (++pos_ < k256 && node_->indexes_[pos_] < 0) {
-        // forward until the next key
+      for (auto idx = node_->indexes_[++pos_];
+           pos_ < k256 && (idx < 0 || node_->containers_[idx].IsEmpty());
+           ++pos_, idx = node_->indexes_[pos_]) {
+        // forward until the next not empty key
       }
       return *this;
     }
@@ -142,17 +146,17 @@ class Node48
    *##################################################################################*/
 
   /**
-   * @brief Create an expanded node with a capacity of 48.
+   * @brief Create an expanded/shrinked node with a capacity of 48.
    *
-   * @tparam Node16 a class of node with a capacity of 16.
-   * @param node_16 an original node with 16 records.
+   * @tparam Node16Or256 a class of node with a capacity of 16/256.
+   * @param orig_node an original node.
    */
-  template <class Node16>
-  explicit Node48(const Node16 *node_16)
-      : header_{kNode48, reinterpret_cast<const Header *>(node_16)}
+  template <class Node16Or256>
+  explicit Node48(const Node16Or256 *orig_node)
+      : header_{kNode48, reinterpret_cast<const Header *>(orig_node)}
   {
     memset(indexes_, -1, k256);
-    for (auto [key, payload] : *node_16) {
+    for (auto [key, payload] : *orig_node) {
       InsertRecord(key, payload);
     }
   }

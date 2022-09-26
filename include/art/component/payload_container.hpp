@@ -156,6 +156,22 @@ union PayloadContainer {
     return kSuccess;
   }
 
+  /**
+   * @brief Set a given payload if this object has any values.
+   *
+   * @param payload a payload to be embedded.
+   * @retval kSuccess if the payload has been embedded.
+   * @retval kKeyNotExist otherwise.
+   */
+  constexpr auto
+  UpdatePayloadIfExist(const Payload payload)  //
+      -> ReturnCode
+  {
+    if (!node_pointer_.HasPayload()) return kKeyNotExist;
+    payload_ = payload;
+    return kSuccess;
+  }
+
  private:
   /*####################################################################################
    * Internal classes

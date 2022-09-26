@@ -69,6 +69,7 @@ class Node256
         : node_{node}, pos_{pos}
     {
       while (pos_ < k256 && node_->containers_[pos_].IsEmpty()) {
+        // forward until the next not empty key
         ++pos_;
       }
     }
@@ -109,7 +110,7 @@ class Node256
         -> Iterator &
     {
       while (++pos_ < k256 && node_->containers_[pos_].IsEmpty()) {
-        // forward until the next key
+        // forward until the next not empty key
       }
       return *this;
     }

@@ -38,14 +38,6 @@ HasScanOperation<ImplStat>()  //
 
 template <>
 constexpr auto
-HasDeleteOperation<ImplStat>()  //
-    -> bool
-{
-  return false;
-}
-
-template <>
-constexpr auto
 HasBulkloadOperation<ImplStat>()  //
     -> bool
 {

@@ -68,6 +68,11 @@ class alignas(kCacheLineSize) Node4
         const size_t pos)
         : node_{node}, pos_{pos}
     {
+      const auto rec_count = node_->header_.GetRecordCount();
+      while (pos_ < rec_count && node_->containers_[pos_].IsEmpty()) {
+        // forward until the next not empty key
+        ++pos_;
+      }
     }
 
     Iterator(const Iterator &) = delete;
@@ -105,7 +110,10 @@ class alignas(kCacheLineSize) Node4
     operator++()  //
         -> Iterator &
     {
-      ++pos_;
+      const auto rec_count = node_->header_.GetRecordCount();
+      while (++pos_ < rec_count && node_->containers_[pos_].IsEmpty()) {
+        // forward until the next key
+      }
       return *this;
     }
 
@@ -155,6 +163,21 @@ class alignas(kCacheLineSize) Node4
       const size_t match_len)
       : header_{key, offset, match_len}
   {
+  }
+
+  /**
+   * @brief Create a shrinked node with a capacity of 4.
+   *
+   * @tparam Node16 a class of node with a capacity of 16.
+   * @param orig_node an original node with 4 records.
+   */
+  template <class Node16>
+  explicit constexpr Node4(const Node16 *orig_node)
+      : header_{kNode4, reinterpret_cast<const Header *>(orig_node)}
+  {
+    for (auto [key, payload] : *orig_node) {
+      InsertRecord(key, payload);
+    }
   }
 
   Node4(const Node4 &) = delete;

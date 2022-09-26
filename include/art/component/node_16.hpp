@@ -68,6 +68,11 @@ class Node16
         const size_t pos)
         : node_{node}, pos_{pos}
     {
+      const auto rec_count = node_->header_.GetRecordCount();
+      while (pos_ < rec_count && node_->containers_[pos_].IsEmpty()) {
+        // forward until the next not empty key
+        ++pos_;
+      }
     }
 
     Iterator(const Iterator &) = delete;
@@ -105,7 +110,10 @@ class Node16
     operator++()  //
         -> Iterator &
     {
-      ++pos_;
+      const auto rec_count = node_->header_.GetRecordCount();
+      while (++pos_ < rec_count && node_->containers_[pos_].IsEmpty()) {
+        // forward until the next key
+      }
       return *this;
     }
 
@@ -137,16 +145,16 @@ class Node16
    *##################################################################################*/
 
   /**
-   * @brief Create an expanded node with a capacity of 16.
+   * @brief Create an expanded/shrinked node with a capacity of 16.
    *
-   * @tparam Node4 a class of node with a capacity of 4.
-   * @param node_4 an original node with 4 records.
+   * @tparam Node4Or48 a class of node with a capacity of 4/48.
+   * @param orig_node an original node.
    */
-  template <class Node4>
-  explicit constexpr Node16(const Node4 *node_4)
-      : header_{kNode16, reinterpret_cast<const Header *>(node_4)}
+  template <class Node4Or48>
+  explicit constexpr Node16(const Node4Or48 *orig_node)
+      : header_{kNode16, reinterpret_cast<const Header *>(orig_node)}
   {
-    for (auto [key, payload] : *node_4) {
+    for (auto [key, payload] : *orig_node) {
       InsertRecord(key, payload);
     }
   }

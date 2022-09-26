@@ -170,7 +170,10 @@ class Art
 
       // there is a duplicate key, so check it is a child node
       if (!container->HasChild()) {
-        // a payload has been deleted
+        if (container->HasPayload()) {
+          // a record has been deleted, so reuse it
+          node->AddDeletedCount(-1);
+        }
         container->SetPayload(payload);
         return kSuccess;
       }
@@ -224,7 +227,8 @@ class Art
       // there is a duplicate key, so check uniqueness
       if (container->HasPayload()) return kKeyExist;  // a payload has been embedded
       if (!container->HasChild()) {
-        // a payload has been deleted
+        // a record has been deleted, so reuse it
+        node->AddDeletedCount(-1);
         container->SetPayload(payload);
         return kSuccess;
       }
@@ -262,14 +266,9 @@ class Art
       auto *container = SearchContainer(node, partial_key);
       if (container == nullptr) return kKeyNotExist;  // there is no the same key
 
-      // there is a duplicate key, so check existence
-      if (container->HasPayload()) {
-        // a payload has been embedded
-        container->SetPayload(payload);
-        return kSuccess;
-      }
-      if (!container->HasChild()) return kKeyNotExist;  // a payload has been deleted
-      node = container->GetChild();                     // check child's header
+      // there is a duplicate key, so check it is a child node
+      if (!container->HasChild()) return container->UpdatePayloadIfExist(payload);
+      node = container->GetChild();  // check child's header
     }
 
     // a node may have a payload in its header
@@ -290,7 +289,33 @@ class Art
       const size_t key_len = sizeof(Key))  //
       -> ReturnCode
   {
-    return kSuccess;
+    const auto *binary_key = ConvertToBinaryKey(key);
+    auto &&stack = SearchTargetNode(binary_key, key_len);
+    auto [node, offset] = stack.back();
+    if (offset < key_len - 1) return kKeyNotExist;  // prefix mathing failed
+
+    if (offset < key_len) {
+      // a node may have a payload in its record region
+      const auto partial_key = binary_key[offset];
+      auto *container = SearchContainer(node, partial_key);
+      if (container == nullptr) return kKeyNotExist;  // there is no the same key
+
+      // there is a duplicate key, so check existence
+      if (container->HasPayload()) {
+        // a payload has been embedded
+        *container = Container{};
+        node->AddDeletedCount(1);
+        if (node->CanShrink()) {
+          ShrinkNode(stack, binary_key);
+        }
+        return kSuccess;
+      }
+      if (!container->HasChild()) return kKeyNotExist;  // a payload has been deleted
+      node = container->GetChild();                     // check child's header
+    }
+
+    // a node may have a payload in its header
+    return node->DeletePayloadIfExist();
   }
 
  private:
@@ -331,6 +356,7 @@ class Art
       }
       default:
         assert(false);  // do nothing (codes do not reach here)
+        return nullptr;
     }
   }
 
@@ -523,6 +549,66 @@ class Art
     return new_node;
   }
 
+  void
+  ShrinkNode(  //
+      std::vector<std::pair<Node_t *, size_t>> &stack,
+      const uint8_t *key)
+  {
+    // create a shrinked node
+    auto *node = stack.back().first;
+    Node_t *new_node{nullptr};
+    switch (node->GetNodeType()) {
+      case NodeType::kNode4: {
+        break;  // do nothing
+      }
+      case NodeType::kNode16: {
+        const auto *node_16 = reinterpret_cast<const Node16_t *>(node);
+        auto *node_4 = new Node4_t{node_16};
+        new_node = reinterpret_cast<Node_t *>(node_4);
+        break;
+      }
+      case NodeType::kNode48: {
+        const auto *node_48 = reinterpret_cast<const Node48_t *>(node);
+        auto *node_16 = new Node16_t{node_48};
+        new_node = reinterpret_cast<Node_t *>(node_16);
+        break;
+      }
+      case NodeType::kNode256: {
+        const auto *node_256 = reinterpret_cast<const Node256_t *>(node);
+        auto *node_48 = new Node48_t{node_256};
+        new_node = reinterpret_cast<Node_t *>(node_48);
+        break;
+      }
+      default:
+        assert(false);  // do nothing (codes do not reach here)
+    }
+
+    // apply the changes to the tree
+    stack.pop_back();
+    if (stack.empty()) {
+      if (new_node == nullptr) return;  // keep a root node even if it is empty
+
+      // the root node has been shrinked
+      root_ = new_node;
+    } else {
+      // update the parent node
+      auto [parent, parent_offset] = stack.back();
+      const auto parent_key = key[parent_offset + parent->GetPrefixLength()];
+
+      // swap the old child for the new one
+      UpdateChild(parent, parent_key, new_node);
+      if (new_node == nullptr) {
+        // the child node is empty, so it has been removed from the tree
+        parent->AddDeletedCount(1);
+        if (parent->CanShrink()) {
+          ShrinkNode(stack, key);  // shrink the parent node recursively
+        }
+      }
+    }
+
+    delete node;
+  }
+
   /*####################################################################################
    * Internal utilities
    *##################################################################################*/
@@ -543,7 +629,8 @@ class Art
       const Payload payload)
   {
     auto [node, offset] = stack.back();
-    if (node == nullptr) {  // the current node has the same prefix
+    if (node == nullptr) {
+      // the current node has the same prefix
       // create new nodes and insert it to the current node
       const auto partial_key = key[offset++];
       auto *new_node = Node4_t::CreateNodes(key, key_len, offset, payload);
@@ -552,29 +639,44 @@ class Art
       if (!node->HasCapacity()) {
         // the node is full, so swap to a new node with more capacity
         node = ExpandNode(stack, key);
+        InsertRecord(node, partial_key, new_node);
+        return;
       }
-      InsertRecord(node, partial_key, new_node);
-    } else {  // the current node does not have the same prefix
-      // create a new inner node with a partial-prefix key
-      const auto match_len = node->GetMatchLengthWithPrefix(key, key_len, offset);
-      auto *new_inner = new Node4_t{key, offset, match_len};
 
-      // insert new inner/leaf nodes
-      offset += match_len;
-      const auto partial_key = key[offset++];
-      auto *new_node = Node4_t::CreateNodes(key, key_len, offset, payload);
-      new_inner->InsertRecord(partial_key, new_node);
+      // the node has free space, so check a deleted record before insertion
+      auto *container = SearchContainer(node, partial_key);
+      if (container == nullptr) {
+        // there is no the same key, so insert a new record
+        InsertRecord(node, partial_key, new_node);
+        return;
+      }
 
-      // insert the original inner node
-      new_inner->InsertRecord(node->GetPrefixAt(match_len), node);
-      node->ReducePrefix(match_len + 1);
-
-      // update a child pointer in the parent node
-      stack.pop_back();
-      auto [parent, parent_offset] = stack.back();
-      const auto parent_key = key[parent_offset + parent->GetPrefixLength()];
-      UpdateChild(parent, parent_key, reinterpret_cast<Node_t *>(new_inner));
+      // there is a deleted record, so reuse it
+      node->AddDeletedCount(-1);
+      *container = Container{new_node};
+      return;
     }
+
+    // the current node does not have the same prefix
+    // create a new inner node with a partial-prefix key
+    const auto match_len = node->GetMatchLengthWithPrefix(key, key_len, offset);
+    auto *new_inner = new Node4_t{key, offset, match_len};
+
+    // insert new inner/leaf nodes
+    offset += match_len;
+    const auto partial_key = key[offset++];
+    auto *new_node = Node4_t::CreateNodes(key, key_len, offset, payload);
+    new_inner->InsertRecord(partial_key, new_node);
+
+    // insert the original inner node
+    new_inner->InsertRecord(node->GetPrefixAt(match_len), node);
+    node->ReducePrefix(match_len + 1);
+
+    // update a child pointer in the parent node
+    stack.pop_back();
+    auto [parent, parent_offset] = stack.back();
+    const auto parent_key = key[parent_offset + parent->GetPrefixLength()];
+    UpdateChild(parent, parent_key, reinterpret_cast<Node_t *>(new_inner));
   }
 
   /**
