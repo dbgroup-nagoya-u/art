@@ -42,12 +42,24 @@ enum ReturnCode {
 };
 
 /// The maximum size of variable-length data.
-constexpr size_t kMaxVarLenDataSize = ART_MAX_VARLEN_DATA_SIZE;
+constexpr size_t kCacheLineSize = 64;
+
+/// The maximum size of variable-length data.
+constexpr size_t kMaxVarLenDataSize = (2UL << 12UL) - 1UL;
 
 /*######################################################################################
  * Global utilities
  *####################################################################################*/
 
+/**
+ * @brief The default converter to binary keys.
+ *
+ * Note that this function will use a given memory address as the head of a binary key.
+ *
+ * @tparam Key a key type.
+ * @param key an original key instance.
+ * @return an address of a converted key.
+ */
 template <class Key>
 inline auto
 ConvertToBinaryKey(const Key &key)  //
@@ -60,6 +72,15 @@ ConvertToBinaryKey(const Key &key)  //
   }
 }
 
+/**
+ * @brief Specialization for unsigned long values.
+ *
+ * This function assumes little endian environments and so given values will be swapped
+ * in a unit of bytes.
+ *
+ * @param key an original key instance.
+ * @return an address of a converted key.
+ */
 template <>
 inline auto
 ConvertToBinaryKey<uint64_t>(const uint64_t &key)  //
@@ -67,6 +88,63 @@ ConvertToBinaryKey<uint64_t>(const uint64_t &key)  //
 {
   thread_local uint64_t swapped{};
   swapped = bswap_64(key);
+  return reinterpret_cast<const uint8_t *>(&swapped);
+}
+
+/**
+ * @brief Specialization for unsigned int values.
+ *
+ * This function assumes little endian environments and so given values will be swapped
+ * in a unit of bytes.
+ *
+ * @param key an original key instance.
+ * @return an address of a converted key.
+ */
+template <>
+inline auto
+ConvertToBinaryKey<uint32_t>(const uint32_t &key)  //
+    -> const uint8_t *
+{
+  thread_local uint32_t swapped{};
+  swapped = bswap_32(key);
+  return reinterpret_cast<const uint8_t *>(&swapped);
+}
+
+/**
+ * @brief Specialization for signed long values.
+ *
+ * This function assumes little endian environments and so given values will be swapped
+ * in a unit of bytes.
+ *
+ * @param key an original key instance.
+ * @return an address of a converted key.
+ */
+template <>
+inline auto
+ConvertToBinaryKey<int64_t>(const int64_t &key)  //
+    -> const uint8_t *
+{
+  thread_local uint64_t swapped{};
+  swapped = bswap_64(key ^ (1UL << 63UL));  // NOLINT
+  return reinterpret_cast<const uint8_t *>(&swapped);
+}
+
+/**
+ * @brief Specialization for signed int values.
+ *
+ * This function assumes little endian environments and so given values will be swapped
+ * in a unit of bytes.
+ *
+ * @param key an original key instance.
+ * @return an address of a converted key.
+ */
+template <>
+inline auto
+ConvertToBinaryKey<int32_t>(const int32_t &key)  //
+    -> const uint8_t *
+{
+  thread_local uint32_t swapped{};
+  swapped = bswap_32(key ^ (1UL << 31UL));  // NOLINT
   return reinterpret_cast<const uint8_t *>(&swapped);
 }
 

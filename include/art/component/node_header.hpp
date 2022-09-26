@@ -198,6 +198,7 @@ class NodeHeader
   void
   ReducePrefix(const size_t reduce_len)
   {
+    level_ += reduce_len;
     prefix_.length -= reduce_len;
     memmove(&(prefix_.key[0]), &(prefix_.key[reduce_len]), prefix_.length);
   }

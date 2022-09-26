@@ -31,7 +31,7 @@ namespace dbgroup::index::art::component
  * @tparam Payload a payload class to be retained.
  */
 template <class Payload>
-class Node4
+class alignas(kCacheLineSize) Node4
 {
  public:
   /*####################################################################################
