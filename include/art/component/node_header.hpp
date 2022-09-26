@@ -228,6 +228,22 @@ class NodeHeader
     return payload_.SetPayloadIfEmpty(payload);
   }
 
+  /**
+   * @brief Set a given payload if this header has any values.
+   *
+   * @param payload a payload to be embedded.
+   * @retval kSuccess if the payload has been embedded.
+   * @retval kKeyNotExist otherwise.
+   */
+  constexpr auto
+  UpdatePayloadIfExist(const Payload payload)  //
+      -> ReturnCode
+  {
+    if (!payload_.HasPayload()) return kKeyNotExist;  // NOLINT
+    payload_.SetPayload(payload);
+    return kSuccess;
+  }
+
   /*####################################################################################
    * Public utilities
    *##################################################################################*/

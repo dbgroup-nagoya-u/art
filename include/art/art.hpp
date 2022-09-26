@@ -145,6 +145,40 @@ class Art
       const size_t key_len = sizeof(Key))  //
       -> ReturnCode
   {
+    const auto *binary_key = ConvertToBinaryKey(key);
+    auto &&stack = SearchTargetNode(binary_key, key_len);
+    auto [node, offset] = stack.back();
+    if (offset < key_len - 1) {
+      // prefix mathing failed
+      InsertNewNodes(stack, binary_key, key_len, payload);
+      return kSuccess;
+    }
+
+    if (offset < key_len) {
+      // a node may have a payload in its record region
+      const auto partial_key = binary_key[offset];
+      auto *container = SearchContainer(node, partial_key);
+      if (container == nullptr) {
+        // there is no the same key, so insert a new record
+        if (!node->HasCapacity()) {
+          // the node is full, so swap to a new node with more capacity
+          node = ExpandNode(stack, binary_key);
+        }
+        InsertRecord(node, partial_key, payload);
+        return kSuccess;
+      }
+
+      // there is a duplicate key, so check it is a child node
+      if (!container->HasChild()) {
+        // a payload has been deleted
+        container->SetPayload(payload);
+        return kSuccess;
+      }
+      node = container->GetChild();  // check child's header
+    }
+
+    // a node may have a payload in its header
+    node->SetPayload(payload);
     return kSuccess;
   }
 
@@ -217,7 +251,29 @@ class Art
       const size_t key_len = sizeof(Key))  //
       -> ReturnCode
   {
-    return kSuccess;
+    const auto *binary_key = ConvertToBinaryKey(key);
+    auto &&stack = SearchTargetNode(binary_key, key_len);
+    auto [node, offset] = stack.back();
+    if (offset < key_len - 1) return kKeyNotExist;  // prefix mathing failed
+
+    if (offset < key_len) {
+      // a node may have a payload in its record region
+      const auto partial_key = binary_key[offset];
+      auto *container = SearchContainer(node, partial_key);
+      if (container == nullptr) return kKeyNotExist;  // there is no the same key
+
+      // there is a duplicate key, so check existence
+      if (container->HasPayload()) {
+        // a payload has been embedded
+        container->SetPayload(payload);
+        return kSuccess;
+      }
+      if (!container->HasChild()) return kKeyNotExist;  // a payload has been deleted
+      node = container->GetChild();                     // check child's header
+    }
+
+    // a node may have a payload in its header
+    return node->UpdatePayloadIfExist(payload);
   }
 
   /**

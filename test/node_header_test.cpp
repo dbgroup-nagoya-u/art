@@ -64,6 +64,7 @@ TEST_F(NodeHeaderFixture, PayloadSettersGettersPerformCorrectly)
   auto &&header = std::make_unique<Header>();
 
   EXPECT_FALSE(header->GetPayload());
+  EXPECT_EQ(header->UpdatePayloadIfExist(old_payload), kKeyNotExist);
 
   EXPECT_EQ(header->SetPayloadIfEmpty(old_payload), kSuccess);
   auto &&payload = header->GetPayload();
@@ -79,6 +80,11 @@ TEST_F(NodeHeaderFixture, PayloadSettersGettersPerformCorrectly)
   payload = header->GetPayload();
   EXPECT_TRUE(payload);
   EXPECT_EQ(payload.value(), new_payload);
+
+  EXPECT_EQ(header->UpdatePayloadIfExist(old_payload), kSuccess);
+  payload = header->GetPayload();
+  EXPECT_TRUE(payload);
+  EXPECT_EQ(payload.value(), old_payload);
 }
 
 TEST_F(NodeHeaderFixture, PrefixModifiersPerformCorrectly)
