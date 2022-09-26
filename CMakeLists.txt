@@ -17,11 +17,6 @@ project(
 set(ART_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
 
 #--------------------------------------------------------------------------------------#
-# Configure cpp-utility
-#--------------------------------------------------------------------------------------#
-# add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/external/cpp-utility")
-
-#--------------------------------------------------------------------------------------#
 # Configure garbage collector
 #--------------------------------------------------------------------------------------#
 # add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/external/memory-manager")
@@ -35,11 +30,12 @@ if(NOT TARGET art::art)
   target_compile_features(art INTERFACE
     "cxx_std_17"
   )
+  # target_compile_definitions(art INTERFACE
+  # )
   target_include_directories(art INTERFACE
     "${ART_SOURCE_DIR}/include"
   )
   # target_link_libraries(art INTERFACE
-  #   cpp_utility::cpp_utility
   #   memory_manager::memory_manager
   # )
 endif()

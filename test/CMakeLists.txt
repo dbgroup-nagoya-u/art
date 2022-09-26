@@ -69,7 +69,7 @@ function(ADD_ART_TEST ART_TEST_TARGET)
     $<$<STREQUAL:${CMAKE_BUILD_TYPE},"Debug">:"-g3 -O0 -pg">
   )
   target_link_libraries(${ART_TEST_TARGET} PRIVATE
-    b_tree
+    art
     gtest_main
     $<$<BOOL:${ART_TEST_OVERRIDE_MIMALLOC}>:mimalloc-static>
   )
@@ -77,3 +77,7 @@ function(ADD_ART_TEST ART_TEST_TARGET)
 endfunction()
 
 # add unit tests to build targets
+ADD_ART_TEST("payload_container_test")
+ADD_ART_TEST("node_header_test")
+ADD_ART_TEST("node_test")
+ADD_ART_TEST("art_test")
