@@ -19,6 +19,7 @@
 
 #include <optional>
 #include <tuple>
+#include <variant>
 #include <vector>
 
 // local sources
@@ -52,6 +53,12 @@ class Art
   using Node16_t = component::Node16<Payload>;
   using Node48_t = component::Node48<Payload>;
   using Node256_t = component::Node256<Payload>;
+  using Node_v = std::variant<Node4_t *, Node16_t *, Node48_t *, Node256_t *>;
+  using Iter_v = std::variant<typename Node4_t::Iterator,
+                              typename Node16_t::Iterator,
+                              typename Node48_t::Iterator,
+                              typename Node256_t::Iterator>;
+  using Stack_t = std::vector<std::pair<Node_t *, size_t>>;
 
   /*####################################################################################
    * Public constructors and assignment operators
@@ -323,6 +330,25 @@ class Art
    * Internal wrapper functions for each node type
    *##################################################################################*/
 
+  static auto
+  ConvertToNodeVariant(Node_t *node)  //
+      -> Node_v
+  {
+    switch (node->GetNodeType()) {
+      case NodeType::kNode4:
+        return Node_v{reinterpret_cast<Node4_t *>(node)};
+      case NodeType::kNode16:
+        return Node_v{reinterpret_cast<Node16_t *>(node)};
+      case NodeType::kNode48:
+        return Node_v{reinterpret_cast<Node48_t *>(node)};
+      case NodeType::kNode256:
+        return Node_v{reinterpret_cast<Node256_t *>(node)};
+      default:
+        assert(false);  // do nothing (codes do not reach here)
+        return Node_v{};
+    }
+  }
+
   /**
    * @brief Search a payload container by using a given key.
    *
@@ -337,27 +363,8 @@ class Art
       const uint8_t partial_key)  //
       -> Container *
   {
-    switch (node->GetNodeType()) {
-      case NodeType::kNode4: {
-        auto *node_4 = reinterpret_cast<Node4_t *>(node);
-        return node_4->SearchContainer(partial_key);
-      }
-      case NodeType::kNode16: {
-        auto *node_16 = reinterpret_cast<Node16_t *>(node);
-        return node_16->SearchContainer(partial_key);
-      }
-      case NodeType::kNode48: {
-        auto *node_48 = reinterpret_cast<Node48_t *>(node);
-        return node_48->SearchContainer(partial_key);
-      }
-      case NodeType::kNode256: {
-        auto *node_256 = reinterpret_cast<Node256_t *>(node);
-        return node_256->SearchContainer(partial_key);
-      }
-      default:
-        assert(false);  // do nothing (codes do not reach here)
-        return nullptr;
-    }
+    return std::visit([&](auto *n) { return n->SearchContainer(partial_key); },
+                      ConvertToNodeVariant(node));
   }
 
   /**
@@ -377,30 +384,7 @@ class Art
       const uint8_t key,
       const T payload)
   {
-    switch (node->GetNodeType()) {
-      case NodeType::kNode4: {
-        auto *node_4 = reinterpret_cast<Node4_t *>(node);
-        node_4->InsertRecord(key, payload);
-        break;
-      }
-      case NodeType::kNode16: {
-        auto *node_16 = reinterpret_cast<Node16_t *>(node);
-        node_16->InsertRecord(key, payload);
-        break;
-      }
-      case NodeType::kNode48: {
-        auto *node_48 = reinterpret_cast<Node48_t *>(node);
-        node_48->InsertRecord(key, payload);
-        break;
-      }
-      case NodeType::kNode256: {
-        auto *node_256 = reinterpret_cast<Node256_t *>(node);
-        node_256->InsertRecord(key, payload);
-        break;
-      }
-      default:
-        assert(false);  // do nothing (codes do not reach here)
-    }
+    std::visit([&](auto *n) { n->InsertRecord(key, payload); }, ConvertToNodeVariant(node));
   }
 
   /**
@@ -416,30 +400,7 @@ class Art
       const uint8_t key,
       Node_t *child)
   {
-    switch (node->GetNodeType()) {
-      case NodeType::kNode4: {
-        auto *node_4 = reinterpret_cast<Node4_t *>(node);
-        node_4->UpdateChild(key, child);
-        break;
-      }
-      case NodeType::kNode16: {
-        auto *node_16 = reinterpret_cast<Node16_t *>(node);
-        node_16->UpdateChild(key, child);
-        break;
-      }
-      case NodeType::kNode48: {
-        auto *node_48 = reinterpret_cast<Node48_t *>(node);
-        node_48->UpdateChild(key, child);
-        break;
-      }
-      case NodeType::kNode256: {
-        auto *node_256 = reinterpret_cast<Node256_t *>(node);
-        node_256->UpdateChild(key, child);
-        break;
-      }
-      default:
-        assert(false);  // do nothing (codes do not reach here)
-    }
+    std::visit([&](auto *n) { n->UpdateChild(key, child); }, ConvertToNodeVariant(node));
   }
 
   /**
@@ -450,45 +411,19 @@ class Art
   static void
   DeleteChildren(Node_t *node)
   {
-    switch (node->GetNodeType()) {
-      case NodeType::kNode4: {
-        auto *node_4 = reinterpret_cast<Node4_t *>(node);
-        for (auto [key, container] : *node_4) {
-          if (container.HasChild()) {              // NOLINT
-            DeleteChildren(container.GetChild());  // NOLINT
-          }
-        }
-        break;
-      }
-      case NodeType::kNode16: {
-        auto *node_16 = reinterpret_cast<Node16_t *>(node);
-        for (auto [key, container] : *node_16) {
-          if (container.HasChild()) {              // NOLINT
-            DeleteChildren(container.GetChild());  // NOLINT
-          }
-        }
-        break;
-      }
-      case NodeType::kNode48: {
-        auto *node_48 = reinterpret_cast<Node48_t *>(node);
-        for (auto [key, container] : *node_48) {
-          if (container.HasChild()) {              // NOLINT
-            DeleteChildren(container.GetChild());  // NOLINT
-          }
-        }
-        break;
-      }
-      case NodeType::kNode256: {
-        auto *node_256 = reinterpret_cast<Node256_t *>(node);
-        for (auto [key, container] : *node_256) {
-          if (container.HasChild()) {              // NOLINT
-            DeleteChildren(container.GetChild());  // NOLINT
-          }
-        }
-        break;
-      }
-      default:
-        assert(false);  // do nothing (codes do not reach here)
+    try {
+      std::visit(
+          [](auto *n) {
+            for (auto &&iter = n->begin(); iter != n->end(); ++iter) {
+              auto [key, container] = *iter;
+              if (container.HasChild()) {              // NOLINT
+                DeleteChildren(container.GetChild());  // NOLINT
+              }
+            }
+          },
+          ConvertToNodeVariant(node));
+    } catch (std::bad_variant_access &e) {
+      // ignore bad accesses
     }
 
     delete node;
@@ -503,36 +438,13 @@ class Art
    */
   auto
   ExpandNode(  //
-      std::vector<std::pair<Node_t *, size_t>> &stack,
+      Stack_t &stack,
       const uint8_t *key)  //
       -> Node_t *
   {
     // create an expanded node
     auto *node = stack.back().first;
-    Node_t *new_node{};
-    switch (node->GetNodeType()) {
-      case NodeType::kNode4: {
-        const auto *node_4 = reinterpret_cast<const Node4_t *>(node);
-        auto *node_16 = new Node16_t{node_4};
-        new_node = reinterpret_cast<Node_t *>(node_16);
-        break;
-      }
-      case NodeType::kNode16: {
-        const auto *node_16 = reinterpret_cast<const Node16_t *>(node);
-        auto *node_48 = new Node48_t{node_16};
-        new_node = reinterpret_cast<Node_t *>(node_48);
-        break;
-      }
-      case NodeType::kNode48: {
-        const auto *node_48 = reinterpret_cast<const Node48_t *>(node);
-        auto *node_256 = new Node256_t{node_48};
-        new_node = reinterpret_cast<Node_t *>(node_256);
-        break;
-      }
-      case NodeType::kNode256:
-      default:
-        assert(false);  // do nothing (codes do not reach here)
-    }
+    auto *new_node = std::visit([](auto *n) { return n->Expand(); }, ConvertToNodeVariant(node));
 
     // apply the changes to the tree
     stack.pop_back();
@@ -557,37 +469,12 @@ class Art
    */
   void
   ShrinkNode(  //
-      std::vector<std::pair<Node_t *, size_t>> &stack,
+      Stack_t &stack,
       const uint8_t *key)
   {
     // create a shrinked node
     auto *node = stack.back().first;
-    Node_t *new_node{nullptr};
-    switch (node->GetNodeType()) {
-      case NodeType::kNode4: {
-        break;  // do nothing
-      }
-      case NodeType::kNode16: {
-        const auto *node_16 = reinterpret_cast<const Node16_t *>(node);
-        auto *node_4 = new Node4_t{node_16};
-        new_node = reinterpret_cast<Node_t *>(node_4);
-        break;
-      }
-      case NodeType::kNode48: {
-        const auto *node_48 = reinterpret_cast<const Node48_t *>(node);
-        auto *node_16 = new Node16_t{node_48};
-        new_node = reinterpret_cast<Node_t *>(node_16);
-        break;
-      }
-      case NodeType::kNode256: {
-        const auto *node_256 = reinterpret_cast<const Node256_t *>(node);
-        auto *node_48 = new Node48_t{node_256};
-        new_node = reinterpret_cast<Node_t *>(node_48);
-        break;
-      }
-      default:
-        assert(false);  // do nothing (codes do not reach here)
-    }
+    auto *new_node = std::visit([](auto *n) { return n->Shrink(); }, ConvertToNodeVariant(node));
 
     // apply the changes to the tree
     stack.pop_back();
@@ -629,7 +516,7 @@ class Art
    */
   void
   InsertNewNodes(  //
-      std::vector<std::pair<Node_t *, size_t>> &stack,
+      Stack_t &stack,
       const uint8_t *key,
       const size_t key_len,
       const Payload payload)
@@ -699,9 +586,9 @@ class Art
   SearchTargetNode(  //
       const uint8_t *key,
       const size_t key_len) const  //
-      -> std::vector<std::pair<Node_t *, size_t>>
+      -> Stack_t
   {
-    std::vector<std::pair<Node_t *, size_t>> stack{};
+    Stack_t stack{};
     stack.reserve(sizeof(Key));
     auto *node = root_;
     size_t offset = 0;

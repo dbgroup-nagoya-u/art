@@ -25,6 +25,10 @@
 namespace dbgroup::index::art::component
 {
 
+// forward declarations for node expansion/shrink
+template <class Payload>
+class Node48;
+
 /**
  * @brief A class for representing nodes with a capacity of 256.
  *
@@ -40,6 +44,7 @@ class Node256
 
   using Container = PayloadContainer<Payload>;
   using Node = NodeHeader<Payload>;
+  using Node48_t = Node48<Payload>;
   using Header = Node;
 
   /*####################################################################################
@@ -168,6 +173,35 @@ class Node256
    *##################################################################################*/
 
   ~Node256() = default;
+
+  /*####################################################################################
+   * Public builders
+   *##################################################################################*/
+
+  /**
+   * @brief A dummy function for std::variant (this function must not be called).
+   *
+   * @return nullptr.
+   */
+  auto
+  Expand()  //
+      -> Node *
+  {
+    assert(false);
+    return nullptr;
+  }
+
+  /**
+   * @brief Shrink this node to a smaller capacity.
+   *
+   * @return a shrinked node.
+   */
+  auto
+  Shrink()  //
+      -> Node *
+  {
+    return reinterpret_cast<Node *>(new Node48_t{this});
+  }
 
   /*####################################################################################
    * Public utilities

@@ -25,6 +25,10 @@
 namespace dbgroup::index::art::component
 {
 
+// forward declarations for node expansion/shrink
+template <class Payload>
+class Node16;
+
 /**
  * @brief A class for representing nodes with a capacity of 4.
  *
@@ -40,6 +44,7 @@ class alignas(kCacheLineSize) Node4
 
   using Container = PayloadContainer<Payload>;
   using Node = NodeHeader<Payload>;
+  using Node16_t = Node16<Payload>;
   using Header = Node;
 
   /*####################################################################################
@@ -234,6 +239,30 @@ class alignas(kCacheLineSize) Node4
     // embed a payload into the bottom node
     node->InsertRecord(key[offset], payload);
     return reinterpret_cast<Node *>(top_node);
+  }
+
+  /**
+   * @brief Expand this node to a larger capacity.
+   *
+   * @return an expanded node.
+   */
+  auto
+  Expand()  //
+      -> Node *
+  {
+    return reinterpret_cast<Node *>(new Node16_t{this});
+  }
+
+  /**
+   * @brief Do nothing because the Node4 is the smallest node.
+   *
+   * @return nullptr.
+   */
+  auto
+  Shrink()  //
+      -> Node *
+  {
+    return nullptr;
   }
 
   /*####################################################################################

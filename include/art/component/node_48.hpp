@@ -25,6 +25,13 @@
 namespace dbgroup::index::art::component
 {
 
+// forward declarations for node expansion/shrink
+template <class Payload>
+class Node16;
+
+template <class Payload>
+class Node256;
+
 /**
  * @brief A class for representing nodes with a capacity of 48.
  *
@@ -40,6 +47,8 @@ class Node48
 
   using Container = PayloadContainer<Payload>;
   using Node = NodeHeader<Payload>;
+  using Node16_t = Node16<Payload>;
+  using Node256_t = Node256<Payload>;
   using Header = Node;
 
   /*####################################################################################
@@ -172,6 +181,34 @@ class Node48
    *##################################################################################*/
 
   ~Node48() = default;
+
+  /*####################################################################################
+   * Public builders
+   *##################################################################################*/
+
+  /**
+   * @brief Expand this node to a larger capacity.
+   *
+   * @return an expanded node.
+   */
+  auto
+  Expand()  //
+      -> Node *
+  {
+    return reinterpret_cast<Node *>(new Node256_t{this});
+  }
+
+  /**
+   * @brief Shrink this node to a smaller capacity.
+   *
+   * @return a shrinked node.
+   */
+  auto
+  Shrink()  //
+      -> Node *
+  {
+    return reinterpret_cast<Node *>(new Node16_t{this});
+  }
 
   /*####################################################################################
    * Public utilities
