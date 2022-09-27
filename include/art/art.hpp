@@ -549,6 +549,12 @@ class Art
     return new_node;
   }
 
+  /**
+   * @brief Shrink a given node to the lower capacity.
+   *
+   * @param stack a stack of traversed nodes.
+   * @param key a binary key.
+   */
   void
   ShrinkNode(  //
       std::vector<std::pair<Node_t *, size_t>> &stack,
