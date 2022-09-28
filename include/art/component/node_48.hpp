@@ -67,6 +67,13 @@ class Node48
      *################################################################################*/
 
     /**
+     * @brief Create an empty (indicating a header position) iterator.
+     *
+     * @param node a node to be scanned.
+     */
+    explicit constexpr Iterator(const Node48 *node) : node_{node}, pos_{-1} {}
+
+    /**
      * @brief Create a new iterator.
      *
      * @param node a node to be scanned.
@@ -75,20 +82,40 @@ class Node48
     constexpr Iterator(  //
         const Node48 *node,
         const size_t pos)
-        : node_{node}, pos_{pos}
+        : node_{node}, pos_{static_cast<int64_t>(pos)}
     {
       for (auto idx = node_->indexes_[pos_];
-           pos_ < k256 && (idx < 0 || node_->containers_[idx].IsEmpty());
-           ++pos_, idx = node_->indexes_[pos_]) {
+           pos_ < static_cast<int64_t>(k256) && (idx < 0 || node_->containers_[idx].IsEmpty());
+           idx = node_->indexes_[++pos_]) {
         // forward until the next not empty key
       }
     }
 
-    Iterator(const Iterator &) = delete;
-    Iterator(Iterator &&) = delete;
+    /**
+     * @brief Create a new iterator.
+     *
+     * @param node a node to be scanned.
+     * @param partial_key a search key for indicating a begin position.
+     * @param closed a flag for indicating a closed-interval.
+     */
+    constexpr Iterator(  //
+        const Node48 *node,
+        const uint8_t partial_key,
+        const bool closed)
+        : node_{node}, pos_{partial_key + (closed ? 0 : 1)}
+    {
+      for (auto idx = node_->indexes_[pos_];
+           pos_ < static_cast<int64_t>(k256) && (idx < 0 || node_->containers_[idx].IsEmpty());
+           idx = node_->indexes_[++pos_]) {
+        // forward until the next not empty key
+      }
+    }
 
-    auto operator=(const Iterator &) -> Iterator & = delete;
-    auto operator=(Iterator &&) -> Iterator & = delete;
+    Iterator(const Iterator &) = default;
+    Iterator(Iterator &&) noexcept = default;
+
+    auto operator=(const Iterator &) -> Iterator & = default;
+    auto operator=(Iterator &&) noexcept -> Iterator & = default;
 
     /*##################################################################################
      * Public destructors
@@ -97,7 +124,7 @@ class Node48
     ~Iterator() = default;
 
     /*##################################################################################
-     * Public utilities
+     * Public operators
      *################################################################################*/
 
     /**
@@ -120,7 +147,7 @@ class Node48
         -> Iterator &
     {
       for (auto idx = node_->indexes_[++pos_];
-           pos_ < k256 && (idx < 0 || node_->containers_[idx].IsEmpty());
+           pos_ < static_cast<int64_t>(k256) && (idx < 0 || node_->containers_[idx].IsEmpty());
            ++pos_, idx = node_->indexes_[pos_]) {
         // forward until the next not empty key
       }
@@ -138,6 +165,24 @@ class Node48
       return {pos_, node_->containers_[node_->indexes_[pos_]]};
     }
 
+    /*##################################################################################
+     * Public utilities
+     *################################################################################*/
+
+    [[nodiscard]] constexpr auto
+    IsEmpty() const  //
+        -> bool
+    {
+      return pos_ < 0;
+    }
+
+    [[nodiscard]] constexpr auto
+    IsEnd() const  //
+        -> bool
+    {
+      return pos_ >= static_cast<int64_t>(k256);
+    }
+
    private:
     /*##################################################################################
      * Internal member variables
@@ -147,7 +192,7 @@ class Node48
     const Node48 *node_{nullptr};
 
     /// a current position.
-    size_t pos_{0};
+    int64_t pos_{0};
   };
 
   /*####################################################################################
@@ -282,6 +327,20 @@ class Node48
       -> Iterator
   {
     return Iterator{this, k256};
+  }
+
+  [[nodiscard]] constexpr auto
+  GetIterator(  //
+      const uint8_t partial_key,
+      const bool closed) const -> Iterator
+  {
+    return Iterator{this, partial_key, closed};
+  }
+
+  [[nodiscard]] constexpr auto
+  GetEmptyIterator() const -> Iterator
+  {
+    return Iterator{this};
   }
 
  private:

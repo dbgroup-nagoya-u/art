@@ -61,6 +61,349 @@ class Art
   using Stack_t = std::vector<std::pair<Node_t *, size_t>>;
 
   /*####################################################################################
+   * Public internal classes
+   *##################################################################################*/
+
+  /**
+   * @brief An internal class for the scan API.
+   *
+   */
+  class Iterator
+  {
+   public:
+    /*##################################################################################
+     * Type aliases
+     *################################################################################*/
+
+    using IterStack_t = std::vector<std::pair<Node_t *, Iter_v>>;
+
+    /*##################################################################################
+     * Public constructors and assignment operators
+     *################################################################################*/
+
+    Iterator(  //
+        const ScanKey &begin_key,
+        const ScanKey &end_key,
+        Node_t *root)
+    {
+      // check the end key for scanning
+      if (end_key) {
+        const auto [e_key, e_len, e_closed] = *end_key;
+        memcpy(end_key_, ConvertToBinaryKey(e_key), e_len);
+        end_key_len_ = e_len;
+        end_is_closed_ = e_closed;
+        has_end_key_ = true;
+      }
+
+      // check the begin key for scanning
+      if (!begin_key) {
+        // if the begin key is null, the iterator begins from a root node
+        stack_.emplace_back(root, GetEmptyIterator(root));
+        container_ = root->GetContainer();
+        offset_ = -1;
+        return;
+      }
+
+      // copy the search key to this instance
+      const auto [key, key_len, closed] = *begin_key;
+      memcpy(key_, ConvertToBinaryKey(key), key_len);
+      SearchTargetNode(root, key_len, closed);
+    }
+
+    Iterator(const Iterator &) = delete;
+    Iterator(Iterator &&) = delete;
+
+    auto operator=(const Iterator &) -> Iterator & = delete;
+    auto operator=(Iterator &&) -> Iterator & = delete;
+
+    /*##################################################################################
+     * Public destructors
+     *################################################################################*/
+
+    ~Iterator() = default;
+
+    /*##################################################################################
+     * Public operators
+     *################################################################################*/
+
+    /**
+     * @retval true if this iterator indicates a live record.
+     * @retval false otherwise.
+     */
+    explicit operator bool() { return HasNext(); }
+
+    /**
+     * @retval 1st: a partial key of a current position.
+     * @retval 2nd: a corresponding payload container.
+     */
+    auto
+    operator*() const  //
+        -> std::pair<Key, Payload>
+    {
+      return {GetKey(), GetPayload()};
+    }
+
+    /**
+     * @return A forwarded iterator.
+     */
+    auto
+    operator++()  //
+        -> Iterator &
+    {
+      auto &&[node, iter] = stack_.back();
+      if (container_.HasChild()) {  // NOLINT
+        // go down to the next level
+        auto *child = container_.GetChild();  // NOLINT
+        container_ = child->GetContainer();
+        if (CompareWithEndKey() < 0) {
+          // keep parent nodes for backtracking
+          stack_.emplace_back(child, GetEmptyIterator(child));
+        } else {
+          // this path is on the rightmost of a scan range, so just go down
+          stack_.front() = std::make_pair(child, GetEmptyIterator(child));
+        }
+        // return a current (i.e., header) position because it may include a payload
+        return *this;
+      }
+
+      if (IterIsOnHeader(iter)) {
+        // if a current position is the header of the rightmost nodes, check a prefix
+        if (has_end_key_ && stack_.size() == 1) {
+          const auto cmp = node->PrefixCmp(end_key_, end_key_len_);
+          if (cmp > 0) {  // a current position exceeds the end key
+            stack_.clear();
+            return *this;
+          }
+          if (cmp < 0) {  // all the remaining child nodes are in the scan range
+            has_end_key_ = false;
+          }
+        }
+
+        // copy a prefix to a current key
+        node->CopyPrefixTo(key_, ++offset_);
+      }
+
+      // forward the iterator
+      Forward(iter);
+      while (IterIsEnd(iter)) {
+        // backtrack to the upper level
+        stack_.pop_back();
+        if (stack_.empty()) return *this;  // scanning has finished
+        std::tie(node, iter) = stack_.back();
+        offset_ = node->GetLevel();
+        Forward(iter);
+      }
+
+      // update a current record and check the end condition
+      GetRecordFrom(iter);
+      stack_.back().second = std::move(iter);
+      if (CompareWithEndKey() > 0) {
+        stack_.clear();  // a current position exceeds the end key
+      }
+
+      return *this;
+    }
+
+    /*##################################################################################
+     * Public utilities
+     *################################################################################*/
+
+    /**
+     * @retval true if this iterator indicates a live record.
+     * @retval false otherwise.
+     */
+    auto
+    HasNext()  //
+        -> bool
+    {
+      while (!stack_.empty()) {
+        if (container_.HasPayload()) return true;  // NOLINT
+        ++(*this);
+      }
+      return false;
+    }
+
+    /**
+     * @return a key indicated by the iterator.
+     */
+    [[nodiscard]] auto
+    GetKey() const  //
+        -> Key
+    {
+      return ConvertFromBinaryKey<Key>(key_, offset_ + 1);
+    }
+
+    /**
+     * @return a payload indicated by the iterator.
+     */
+    [[nodiscard]] auto
+    GetPayload() const  //
+        -> Payload
+    {
+      Payload payload{};
+      memcpy(&payload, &container_, sizeof(Payload));
+      return payload;
+    }
+
+   private:
+    /*##################################################################################
+     * Internal wrappers for iterators
+     *################################################################################*/
+
+    static auto
+    GetIterator(  //
+        Node_t *node,
+        const uint8_t partial_key,
+        const bool closed)  //
+        -> Iter_v
+    {
+      return std::visit([&](auto *n) { return Iter_v{n->GetIterator(partial_key, closed)}; },
+                        ConvertToNodeVariant(node));
+    }
+
+    static auto
+    GetBeginIterator(Node_t *node)  //
+        -> Iter_v
+    {
+      return std::visit([](auto *n) { return Iter_v{n->begin()}; }, ConvertToNodeVariant(node));
+    }
+
+    static auto
+    GetEmptyIterator(Node_t *node)  //
+        -> Iter_v
+    {
+      return std::visit([](auto *n) { return Iter_v{n->GetEmptyIterator()}; },
+                        ConvertToNodeVariant(node));
+    }
+
+    static void
+    Forward(Iter_v &iter)
+    {
+      std::visit([](auto &&it) { ++it; }, iter);
+    }
+
+    static auto
+    IterIsEnd(const Iter_v &iter)  //
+        -> bool
+    {
+      return std::visit([](const auto &it) { return it.IsEnd(); }, iter);
+    }
+
+    static auto
+    IterIsOnHeader(const Iter_v &iter)  //
+        -> bool
+    {
+      return std::visit([](const auto &it) { return it.IsEmpty(); }, iter);
+    }
+
+    void
+    GetRecordFrom(const Iter_v &iter)
+    {
+      std::visit([&](const auto &it) { std::tie(key_[offset_], container_) = *it; }, iter);
+    }
+
+    /*##################################################################################
+     * Internal utilities
+     *################################################################################*/
+
+    [[nodiscard]] auto
+    CompPrefixWithEndKey(const size_t begin_pos) const  //
+        -> int
+    {
+      const auto cur_len = offset_ - begin_pos;
+      const auto end_len = end_key_len_ - begin_pos;
+      const auto comp_len = (cur_len < end_len) ? cur_len : end_len;
+      const auto comp = memcmp(&(key_[begin_pos]), &(end_key_[begin_pos]), comp_len);
+      if (offset_ <= end_key_len_ || comp != 0) return comp;
+      return 1;
+    }
+
+    /**
+     * @brief
+     *
+     * @param iter
+     * @retval a negative value if a iterator does not reach the end key.
+     * @retval a positive value if a iterator has exceeded the end key.
+     * @retval 0 otherwise.
+     */
+    [[nodiscard]] auto
+    CompareWithEndKey() const  //
+        -> int
+    {
+      if (!has_end_key_ || stack_.size() > 1) return -1;
+
+      const int cur_key = key_[offset_];
+      const int end_key = end_key_[offset_];
+      const auto cmp = cur_key - end_key;
+      return (!end_is_closed_ && offset_ == end_key_len_ - 1 && cmp == 0) ? 1 : cmp;
+    }
+
+    void
+    SearchTargetNode(  //
+        Node_t *node,
+        const int64_t key_len,
+        const bool closed)
+    {
+      // check the leftmost path to find the begin position
+      size_t p_offset = offset_;
+      auto &&iter = GetEmptyIterator(node);
+      while (node->HasSamePrifixWith(key_, key_len, offset_)) {
+        if (offset_ >= key_len) {  // exceeds the search key
+          iter = GetBeginIterator(node);
+          break;
+        }
+
+        // search a record region
+        const auto partial_key = key_[offset_];
+        iter = GetIterator(node, partial_key, kClosed);
+        if (IterIsEnd(iter)) break;  // exceeds the search key
+        GetRecordFrom(iter);
+        if (key_[offset_] > partial_key) break;  // exceeds the search key
+        if (offset_ + 1 == key_len) {            // found the search key
+          if (closed) break;
+          Forward(iter);  // forward the iterator for open-interval
+          GetRecordFrom(iter);
+          break;
+        }
+        if (!container_.HasChild()) {  // partial key matching has failed // NOLINT
+          Forward(iter);               // skip the partially matched position
+          break;
+        }
+
+        // go down to the next level
+        ++offset_;
+        if (!has_end_key_ || !stack_.empty() || CompPrefixWithEndKey(p_offset) != 0) {
+          stack_.emplace_back(node, std::move(iter));
+        }
+        node = container_.GetChild();  // NOLINT
+        p_offset = offset_;
+      }
+      stack_.emplace_back(node, std::move(iter));  // NOLINT
+    }
+
+    /*##################################################################################
+     * Internal member variables
+     *################################################################################*/
+
+    /// a stack of iterators for each level.
+    IterStack_t stack_{};
+
+    Container container_{};
+
+    int64_t offset_{0};
+
+    int64_t end_key_len_{0};
+
+    bool has_end_key_{false};
+
+    bool end_is_closed_{false};
+
+    uint8_t key_[kMaxVarLenDataSize]{};
+
+    uint8_t end_key_[kMaxVarLenDataSize]{};
+  };
+
+  /*####################################################################################
    * Public constructors and assignment operators
    *##################################################################################*/
 
@@ -128,9 +471,9 @@ class Art
   Scan(  //
       const ScanKey &begin_key = std::nullopt,
       const ScanKey &end_key = std::nullopt)  //
-  // -> RecordIterator_t
+      -> Iterator
   {
-    return kSuccess;
+    return Iterator{begin_key, end_key, root_};
   }
 
   /*####################################################################################
@@ -326,6 +669,16 @@ class Art
   }
 
  private:
+  /*####################################################################################
+   * Internal constants
+   *##################################################################################*/
+
+  /// a flag for indicating closed intervals.
+  static constexpr bool kClosed = true;
+
+  /// a flag for indicating open intervals.
+  static constexpr bool kOpen = false;
+
   /*####################################################################################
    * Internal wrapper functions for each node type
    *##################################################################################*/
@@ -585,16 +938,16 @@ class Art
   auto
   SearchTargetNode(  //
       const uint8_t *key,
-      const size_t key_len) const  //
+      const int64_t key_len) const  //
       -> Stack_t
   {
     Stack_t stack{};
     stack.reserve(sizeof(Key));
     auto *node = root_;
-    size_t offset = 0;
+    int64_t offset = 0;
     stack.emplace_back(node, offset);
 
-    while (node->CompressedKeyHasSamePrifixWith(key, key_len, offset)) {
+    while (node->HasSamePrifixWith(key, key_len, offset)) {
       if (offset + 1 >= key_len) {
         // reach the leaf node for a give key
         stack.back().second = offset;

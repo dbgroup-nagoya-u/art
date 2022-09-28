@@ -80,7 +80,7 @@ class NodeHeader
         is_removed_{0},
         record_count_{0},
         deleted_count_{0},
-        level_{static_cast<uint8_t>(offset)}
+        level_{static_cast<uint32_t>(offset) + static_cast<uint32_t>(match_len)}
   {
     // set a key prefix
     prefix_.length = match_len;
@@ -146,6 +146,22 @@ class NodeHeader
     }
   }
 
+  [[nodiscard]] constexpr auto
+  PrefixCmp(  //
+      const uint8_t *key,
+      const size_t key_len) const  //
+      -> int
+  {
+    if (prefix_.length == 0) return 0;
+
+    const auto offset = level_ - prefix_.length;
+    const auto suffix_len = key_len - offset;
+    const auto comp_len = (prefix_.length < suffix_len) ? prefix_.length : suffix_len;
+    const auto comp = memcmp(prefix_.key, &(key[offset]), comp_len);
+    if (comp != 0) return comp;
+    return (prefix_.length < suffix_len) ? -1 : ((prefix_.length > suffix_len) ? 1 : 0);
+  }
+
   /**
    * @return a node type (kNode4/16/48/256).
    */
@@ -167,6 +183,26 @@ class NodeHeader
   }
 
   /**
+   * @return the number of records in this node (includes deleted ones).
+   */
+  [[nodiscard]] constexpr auto
+  GetLevel() const  //
+      -> size_t
+  {
+    return level_;
+  }
+
+  /**
+   * @return the length of a prefix-key.
+   */
+  [[nodiscard]] constexpr auto
+  GetPrefix() const  //
+      -> CompressedKey
+  {
+    return prefix_;
+  }
+
+  /**
    * @return the length of a prefix-key.
    */
   [[nodiscard]] constexpr auto
@@ -185,6 +221,13 @@ class NodeHeader
       -> uint8_t
   {
     return prefix_.key[pos];
+  }
+
+  [[nodiscard]] constexpr auto
+  GetContainer() const  //
+      -> Container
+  {
+    return payload_;
   }
 
   /**
@@ -230,7 +273,6 @@ class NodeHeader
   void
   ReducePrefix(const size_t reduce_len)
   {
-    level_ += reduce_len;
     prefix_.length -= reduce_len;
     memmove(&(prefix_.key[0]), &(prefix_.key[reduce_len]), prefix_.length);
   }
@@ -303,10 +345,10 @@ class NodeHeader
    * @retval false otherwise.
    */
   auto
-  CompressedKeyHasSamePrifixWith(  //
+  HasSamePrifixWith(  //
       const uint8_t *key,
       const size_t key_len,
-      size_t &offset) const  //
+      int64_t &offset) const  //
       -> bool
   {
     if (key_len - offset >= prefix_.length
@@ -341,6 +383,15 @@ class NodeHeader
     }
 
     return match_len;
+  }
+
+  void
+  CopyPrefixTo(  //
+      uint8_t *key,
+      int64_t &offset)
+  {
+    memcpy(&(key[offset]), prefix_.key, prefix_.length);
+    offset += prefix_.length;
   }
 
  private:
