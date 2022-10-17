@@ -555,7 +555,7 @@ class Art
     const auto *binary_key = ConvertToBinaryKey(key);
     auto &&stack = SearchTargetNode(binary_key, key_len);
     auto [node, offset] = stack.back();
-    if (offset < key_len - 1) {
+    if (offset < key_len - 1 || offset < node->GetLevel()) {
       // prefix mathing failed
       InsertNewNodes(stack, binary_key, key_len, payload);
       return kSuccess;
@@ -611,7 +611,7 @@ class Art
     const auto *binary_key = ConvertToBinaryKey(key);
     auto &&stack = SearchTargetNode(binary_key, key_len);
     auto [node, offset] = stack.back();
-    if (offset < key_len - 1) {
+    if (offset < key_len - 1 || offset < node->GetLevel()) {
       // prefix mathing failed
       InsertNewNodes(stack, binary_key, key_len, payload);
       return kSuccess;
@@ -968,8 +968,12 @@ class Art
     // insert new inner/leaf nodes
     offset += match_len;
     const auto partial_key = key[offset++];
-    auto *new_node = Node4_t::CreateNodes(key, key_len, offset, payload);
-    new_inner->InsertRecord(partial_key, new_node);
+    if (offset < key_len) {
+      auto *new_node = Node4_t::CreateNodes(key, key_len, offset, payload);
+      new_inner->InsertRecord(partial_key, new_node);
+    } else {
+      new_inner->InsertRecord(partial_key, payload);
+    }
 
     // insert the original inner node
     new_inner->InsertRecord(node->GetPrefixAt(match_len), node);

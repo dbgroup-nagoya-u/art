@@ -371,7 +371,7 @@ class NodeHeader
       size_t offset) const  //
       -> size_t
   {
-    const auto suf_key_len = key_len - offset;
+    const auto suf_key_len = key_len - offset - 1;
     const auto check_len = (suf_key_len < prefix_.length) ? suf_key_len : prefix_.length;
 
     size_t match_len = 0;
