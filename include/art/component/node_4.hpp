@@ -177,6 +177,10 @@ class alignas(kCacheLineSize) Node4
      * Public utilities
      *################################################################################*/
 
+    /**
+     * @retval true if this iterator does not indicate any position.
+     * @retval false otherwise.
+     */
     [[nodiscard]] constexpr auto
     IsEmpty() const  //
         -> bool
@@ -184,6 +188,10 @@ class alignas(kCacheLineSize) Node4
       return pos_ < 0;
     }
 
+    /**
+     * @retval true if this iterator reaches the end position of a corresponding node.
+     * @retval false otherwise.
+     */
     [[nodiscard]] constexpr auto
     IsEnd() const  //
         -> bool
@@ -415,6 +423,33 @@ class alignas(kCacheLineSize) Node4
     }
   }
 
+  /**
+   * @brief Create an iterator based on a search key.
+   *
+   * Note that if a target node does not have a search key, the position of an iterator
+   * moves to the next record.
+   *
+   * @param partial_key a search key.
+   * @param closed a flag for indicating closed-interval.
+   * @return an iterator that indicates the position of a search key.
+   */
+  [[nodiscard]] constexpr auto
+  GetIterator(  //
+      const uint8_t partial_key,
+      const bool closed) const -> Iterator
+  {
+    return Iterator{this, partial_key, closed};
+  }
+
+  /**
+   * @return an iterator that indicates a header of the node.
+   */
+  [[nodiscard]] constexpr auto
+  GetEmptyIterator() const -> Iterator
+  {
+    return Iterator{this};
+  }
+
   /*####################################################################################
    * Public iterator utilities for range-based loops
    *##################################################################################*/
@@ -431,20 +466,6 @@ class alignas(kCacheLineSize) Node4
       -> Iterator
   {
     return Iterator{this, header_.GetRecordCount()};
-  }
-
-  [[nodiscard]] constexpr auto
-  GetIterator(  //
-      const uint8_t partial_key,
-      const bool closed) const -> Iterator
-  {
-    return Iterator{this, partial_key, closed};
-  }
-
-  [[nodiscard]] constexpr auto
-  GetEmptyIterator() const -> Iterator
-  {
-    return Iterator{this};
   }
 
  private:

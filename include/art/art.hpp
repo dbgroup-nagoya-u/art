@@ -81,6 +81,13 @@ class Art
      * Public constructors and assignment operators
      *################################################################################*/
 
+    /**
+     * @brief Construct a new iterator object.
+     *
+     * @param begin_key a pair of a begin key and its openness (true=closed).
+     * @param end_key a pair of an end key and its openness (true=closed).
+     * @param root the root node of a tree.
+     */
     Iterator(  //
         const ScanKey &begin_key,
         const ScanKey &end_key,
@@ -250,6 +257,17 @@ class Art
      * Internal wrappers for iterators
      *################################################################################*/
 
+    /**
+     * @brief Create an iterator based on a search key.
+     *
+     * Note that if a target node does not have a search key, the position of an
+     * iterator moves to the next record.
+     *
+     * @param node a node to be iterated.
+     * @param partial_key a search key.
+     * @param closed a flag for indicating closed-interval.
+     * @return an iterator that indicates the position of a search key.
+     */
     static auto
     GetIterator(  //
         Node_t *node,
@@ -261,6 +279,10 @@ class Art
                         ConvertToNodeVariant(node));
     }
 
+    /**
+     * @param node a node to be iterated.
+     * @return an iterator that indicates the begin position of a record region.
+     */
     static auto
     GetBeginIterator(Node_t *node)  //
         -> Iter_v
@@ -268,6 +290,10 @@ class Art
       return std::visit([](auto *n) { return Iter_v{n->begin()}; }, ConvertToNodeVariant(node));
     }
 
+    /**
+     * @param node a node to be iterated.
+     * @return an iterator that indicates a header of the node.
+     */
     static auto
     GetEmptyIterator(Node_t *node)  //
         -> Iter_v
@@ -276,12 +302,22 @@ class Art
                         ConvertToNodeVariant(node));
     }
 
+    /**
+     * @brief Forward a given iterator to the next position.
+     *
+     * @param iter the internal iterator of a current position.
+     */
     static void
     Forward(Iter_v &iter)
     {
       std::visit([](auto &&it) { ++it; }, iter);
     }
 
+    /**
+     * @param iter the internal iterator of a current position.
+     * @retval true if the internal iterator reaches its end position.
+     * @retval false otherwise.
+     */
     static auto
     IterIsEnd(const Iter_v &iter)  //
         -> bool
@@ -289,6 +325,11 @@ class Art
       return std::visit([](const auto &it) { return it.IsEnd(); }, iter);
     }
 
+    /**
+     * @param iter the internal iterator of a current position.
+     * @retval true if the iterator indicates a header.
+     * @retval false otherwise.
+     */
     static auto
     IterIsOnHeader(const Iter_v &iter)  //
         -> bool
@@ -296,6 +337,11 @@ class Art
       return std::visit([](const auto &it) { return it.IsEmpty(); }, iter);
     }
 
+    /**
+     * @brief Copy a key/value pair from the record region of a corresponding node.
+     *
+     * @param iter the internal iterator of a current position.
+     */
     void
     GetRecordFrom(const Iter_v &iter)
     {
@@ -306,25 +352,10 @@ class Art
      * Internal utilities
      *################################################################################*/
 
-    [[nodiscard]] auto
-    CompPrefixWithEndKey(const size_t begin_pos) const  //
-        -> int
-    {
-      const auto cur_len = offset_ - begin_pos;
-      const auto end_len = end_key_len_ - begin_pos;
-      const auto comp_len = (cur_len < end_len) ? cur_len : end_len;
-      const auto comp = memcmp(&(key_[begin_pos]), &(end_key_[begin_pos]), comp_len);
-      if (offset_ <= end_key_len_ || comp != 0) return comp;
-      return 1;
-    }
-
     /**
-     * @brief
-     *
-     * @param iter
-     * @retval a negative value if a iterator does not reach the end key.
-     * @retval a positive value if a iterator has exceeded the end key.
-     * @retval 0 otherwise.
+     * @retval a negative value if the iterator does not reach the end key.
+     * @retval a positive value if the iterator has exceeded the end key.
+     * @retval zero if the iterator partially/completely matches the end key.
      */
     [[nodiscard]] auto
     CompareWithEndKey() const  //
@@ -338,6 +369,16 @@ class Art
       return (!end_is_closed_ && offset_ == end_key_len_ - 1 && cmp == 0) ? 1 : cmp;
     }
 
+    /**
+     * @brief Search and stack nodes/iterators for scanning.
+     *
+     * Note that this function assumes that a search key is copied in `key_` before
+     * calling this function.
+     *
+     * @param node a root node for searching.
+     * @param key_len the length of a search key.
+     * @param closed a flag for indicating the begin position is closed-interval.
+     */
     void
     SearchTargetNode(  //
         Node_t *node,
@@ -394,21 +435,28 @@ class Art
      * Internal member variables
      *################################################################################*/
 
-    /// a stack of iterators for each level.
+    /// the stack of iterators for each level.
     IterStack_t stack_{};
 
+    /// the container of a current position.
     Container container_{};
 
+    /// the offset value of a current position.
     int64_t offset_{0};
 
+    /// the length of the end key if exist.
     int64_t end_key_len_{0};
 
+    /// a flag for indicating this scanning has the end key.
     bool has_end_key_{false};
 
+    /// a flag for indicating the end position is closed-interval.
     bool end_is_closed_{false};
 
+    /// the actual key data of a current position.
     uint8_t key_[kMaxVarLenDataSize]{};
 
+    /// the actual key data of the end key.
     uint8_t end_key_[kMaxVarLenDataSize]{};
   };
 

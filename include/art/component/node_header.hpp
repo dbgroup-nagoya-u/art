@@ -146,6 +146,13 @@ class NodeHeader
     }
   }
 
+  /**
+   * @param key a key to be compared.
+   * @param key_len the length of the given key.
+   * @retval a negative value if the given key is smaller than the compressed key.
+   * @retval a positive value if the given key is larger than the compressed key.
+   * @retval zero otherwise.
+   */
   [[nodiscard]] constexpr auto
   PrefixCmp(  //
       const uint8_t *key,
@@ -194,16 +201,6 @@ class NodeHeader
    * @return the length of a prefix-key.
    */
   [[nodiscard]] constexpr auto
-  GetPrefix() const  //
-      -> CompressedKey
-  {
-    return prefix_;
-  }
-
-  /**
-   * @return the length of a prefix-key.
-   */
-  [[nodiscard]] constexpr auto
   GetPrefixLength() const  //
       -> size_t
   {
@@ -221,6 +218,9 @@ class NodeHeader
     return prefix_.key[pos];
   }
 
+  /**
+   * @return the embedded container in a header.
+   */
   [[nodiscard]] constexpr auto
   GetContainer() const  //
       -> Container
@@ -383,6 +383,12 @@ class NodeHeader
     return match_len;
   }
 
+  /**
+   * @brief Copy the compressed key of this node to a given key.
+   *
+   * @param key a target key region.
+   * @param offset an offset value for indicating the begin position.
+   */
   void
   CopyPrefixTo(  //
       uint8_t *key,
