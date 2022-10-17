@@ -157,9 +157,7 @@ class NodeHeader
     const auto offset = level_ - prefix_.length;
     const auto suffix_len = key_len - offset;
     const auto comp_len = (prefix_.length < suffix_len) ? prefix_.length : suffix_len;
-    const auto comp = memcmp(prefix_.key, &(key[offset]), comp_len);
-    if (comp != 0) return comp;
-    return (prefix_.length < suffix_len) ? -1 : ((prefix_.length > suffix_len) ? 1 : 0);
+    return memcmp(prefix_.key, &(key[offset]), comp_len);
   }
 
   /**

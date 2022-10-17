@@ -345,7 +345,6 @@ class Art
         const bool closed)
     {
       // check the leftmost path to find the begin position
-      size_t p_offset = offset_;
       auto &&iter = GetEmptyIterator(node);
       while (node->HasSamePrifixWith(key_, key_len, offset_)) {
         if (offset_ >= key_len) {  // exceeds the search key
@@ -361,22 +360,32 @@ class Art
         if (key_[offset_] > partial_key) break;  // exceeds the search key
         if (offset_ + 1 == key_len) {            // found the search key
           if (closed) break;
-          Forward(iter);  // forward the iterator for open-interval
-          GetRecordFrom(iter);
+          container_ = Container{};  // ignore the current position
           break;
         }
         if (!container_.HasChild()) {  // partial key matching has failed // NOLINT
-          Forward(iter);               // skip the partially matched position
+          container_ = Container{};    // ignore the current position
           break;
         }
 
         // go down to the next level
-        ++offset_;
-        if (!has_end_key_ || !stack_.empty() || CompPrefixWithEndKey(p_offset) != 0) {
+        if (!has_end_key_ || !stack_.empty()) {
+          // keep parent nodes for backtracking
+          stack_.emplace_back(node, std::move(iter));
+        } else if (auto p_cmp = node->PrefixCmp(end_key_, end_key_len_); p_cmp < 0) {
+          // the prefix is smaller than the end key, so all the remaining records are in range
+          stack_.emplace_back(node, std::move(iter));
+          has_end_key_ = false;
+        } else if (auto r_cmp = CompareWithEndKey(); p_cmp > 0 || r_cmp > 0) {
+          // the prefix exceeds the end key
+          stack_.clear();
+          return;
+        } else if (r_cmp < 0) {
+          // this node is a root of a partial tree for scanning
           stack_.emplace_back(node, std::move(iter));
         }
         node = container_.GetChild();  // NOLINT
-        p_offset = offset_;
+        ++offset_;
       }
       stack_.emplace_back(node, std::move(iter));  // NOLINT
     }

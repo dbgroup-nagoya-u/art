@@ -159,7 +159,7 @@ class Node16
     operator++()  //
         -> Iterator &
     {
-      while (++pos_ < end_pos_ && node_->containers_[pos_].IsEmpty()) {
+      while (++pos_ < end_pos_ && node_->containers_[indexes_[pos_].second].IsEmpty()) {
         // forward until the next key
       }
       return *this;
@@ -173,7 +173,8 @@ class Node16
     operator*() const  //
         -> std::pair<uint8_t, Container>
     {
-      return {node_->keys_[pos_], node_->containers_[pos_]};
+      const auto [key, idx] = indexes_[pos_];
+      return {key, node_->containers_[idx]};
     }
 
     /*##################################################################################
