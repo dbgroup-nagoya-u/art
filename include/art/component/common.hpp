@@ -48,6 +48,14 @@ enum BorderConstants : size_t {
   k256 = 256,
 };
 
+#ifdef ART_HAS_SSE2
+/// a flag for indicating this machine can use SSE2 instructions.
+constexpr bool kHasSSE2 = true;
+#elif
+/// a flag for indicating this machine can use SSE2 instructions.
+constexpr bool kHasSSE2 = false;
+#endif
+
 /*######################################################################################
  * Global classes
  *####################################################################################*/

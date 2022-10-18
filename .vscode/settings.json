@@ -45,6 +45,7 @@
   "cSpell.words": [
     "alignas",
     "B_TREE",
+    "cmpeq",
     "ctest",
     "DBUILD",
     "DCMAKE",
