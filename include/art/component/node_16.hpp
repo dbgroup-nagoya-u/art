@@ -17,7 +17,7 @@
 #ifndef ART_COMPONENT_NODE_16_HPP
 #define ART_COMPONENT_NODE_16_HPP
 
-#ifdef ART_HAS_SSE2
+#ifdef ART_USE_SSE2
 #include <emmintrin.h>
 #endif
 
@@ -418,21 +418,21 @@ class Node16
   {
     const auto rec_count = header_.GetRecordCount();
 
-    if constexpr (kHasSSE2) {
-      // use SIMD
-      __m128i node_key{};
-      memcpy(&node_key, keys_, sizeof(__m128i));
-      const auto search_key = _mm_set1_epi8(partial_key);
-      const auto cmp = _mm_cmpeq_epi8(search_key, node_key);
-      const auto mask = (1U << rec_count) - 1U;
-      const auto bit_field = static_cast<uint32_t>(_mm_movemask_epi8(cmp)) & mask;
-      if (bit_field > 0) return __builtin_ctz(bit_field);
-    } else {
-      // perform linear search
-      for (size_t i = 0; i < rec_count; ++i) {
-        if (keys_[i] == partial_key) return i;
-      }
+#ifdef ART_USE_SSE2
+    // use SIMD
+    __m128i node_key{};
+    memcpy(&node_key, keys_, sizeof(__m128i));
+    const auto search_key = _mm_set1_epi8(partial_key);
+    const auto cmp = _mm_cmpeq_epi8(search_key, node_key);
+    const auto mask = (1U << rec_count) - 1U;
+    const auto bit_field = static_cast<uint32_t>(_mm_movemask_epi8(cmp)) & mask;
+    if (bit_field > 0) return __builtin_ctz(bit_field);
+#else
+    // perform linear search
+    for (size_t i = 0; i < rec_count; ++i) {
+      if (keys_[i] == partial_key) return i;
     }
+#endif
 
     return -1;
   }

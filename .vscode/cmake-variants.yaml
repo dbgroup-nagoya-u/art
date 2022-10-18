@@ -8,6 +8,8 @@ buildType:
       buildType: Debug
       settings:
         CMAKE_CXX_CLANG_TIDY: "clang-tidy"
+        ART_USE_SIMD_IF_POSSIBLE: ON
+        ART_MAX_VARLEN_DATA_SIZE: 128
         ART_BUILD_TESTS: ON
         ART_TEST_THREAD_NUM: 8
         ART_TEST_RANDOM_SEED: 0
@@ -19,6 +21,8 @@ buildType:
       buildType: RelWithDebInfo
       settings:
         CMAKE_CXX_CLANG_TIDY: "clang-tidy"
+        ART_USE_SIMD_IF_POSSIBLE: ON
+        ART_MAX_VARLEN_DATA_SIZE: 128
         ART_BUILD_TESTS: ON
         ART_TEST_THREAD_NUM: 8
         ART_TEST_RANDOM_SEED: 0
@@ -30,6 +34,8 @@ buildType:
       buildType: Release
       settings:
         CMAKE_CXX_CLANG_TIDY: "clang-tidy"
+        ART_USE_SIMD_IF_POSSIBLE: ON
+        ART_MAX_VARLEN_DATA_SIZE: 128
         ART_BUILD_TESTS: ON
         ART_TEST_THREAD_NUM: 8
         ART_TEST_RANDOM_SEED: 0
