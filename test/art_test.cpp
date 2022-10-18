@@ -30,14 +30,6 @@ struct ImplStat {
 
 template <>
 constexpr auto
-HasScanOperation<ImplStat>()  //
-    -> bool
-{
-  return false;
-}
-
-template <>
-constexpr auto
 HasBulkloadOperation<ImplStat>()  //
     -> bool
 {

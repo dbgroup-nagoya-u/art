@@ -19,6 +19,7 @@
 
 #include <optional>
 #include <tuple>
+#include <variant>
 #include <vector>
 
 // local sources
@@ -52,6 +53,412 @@ class Art
   using Node16_t = component::Node16<Payload>;
   using Node48_t = component::Node48<Payload>;
   using Node256_t = component::Node256<Payload>;
+  using Node_v = std::variant<Node4_t *, Node16_t *, Node48_t *, Node256_t *>;
+  using Iter_v = std::variant<typename Node4_t::Iterator,
+                              typename Node16_t::Iterator,
+                              typename Node48_t::Iterator,
+                              typename Node256_t::Iterator>;
+  using Stack_t = std::vector<std::pair<Node_t *, size_t>>;
+
+  /*####################################################################################
+   * Public internal classes
+   *##################################################################################*/
+
+  /**
+   * @brief An internal class for the scan API.
+   *
+   */
+  class Iterator
+  {
+   public:
+    /*##################################################################################
+     * Type aliases
+     *################################################################################*/
+
+    using IterStack_t = std::vector<std::pair<Node_t *, Iter_v>>;
+
+    /*##################################################################################
+     * Public constructors and assignment operators
+     *################################################################################*/
+
+    /**
+     * @brief Construct a new iterator object.
+     *
+     * @param begin_key a pair of a begin key and its openness (true=closed).
+     * @param end_key a pair of an end key and its openness (true=closed).
+     * @param root the root node of a tree.
+     */
+    Iterator(  //
+        const ScanKey &begin_key,
+        const ScanKey &end_key,
+        Node_t *root)
+    {
+      // check the end key for scanning
+      if (end_key) {
+        const auto [e_key, e_len, e_closed] = *end_key;
+        memcpy(end_key_, ConvertToBinaryKey(e_key), e_len);
+        end_key_len_ = e_len;
+        end_is_closed_ = e_closed;
+        has_end_key_ = true;
+      }
+
+      // check the begin key for scanning
+      if (!begin_key) {
+        // if the begin key is null, the iterator begins from a root node
+        stack_.emplace_back(root, GetEmptyIterator(root));
+        container_ = root->GetContainer();
+        offset_ = -1;
+        return;
+      }
+
+      // copy the search key to this instance
+      const auto [key, key_len, closed] = *begin_key;
+      memcpy(key_, ConvertToBinaryKey(key), key_len);
+      SearchTargetNode(root, key_len, closed);
+    }
+
+    Iterator(const Iterator &) = delete;
+    Iterator(Iterator &&) = delete;
+
+    auto operator=(const Iterator &) -> Iterator & = delete;
+    auto operator=(Iterator &&) -> Iterator & = delete;
+
+    /*##################################################################################
+     * Public destructors
+     *################################################################################*/
+
+    ~Iterator() = default;
+
+    /*##################################################################################
+     * Public operators
+     *################################################################################*/
+
+    /**
+     * @retval true if this iterator indicates a live record.
+     * @retval false otherwise.
+     */
+    explicit operator bool() { return HasNext(); }
+
+    /**
+     * @retval 1st: a partial key of a current position.
+     * @retval 2nd: a corresponding payload container.
+     */
+    auto
+    operator*() const  //
+        -> std::pair<Key, Payload>
+    {
+      return {GetKey(), GetPayload()};
+    }
+
+    /**
+     * @return A forwarded iterator.
+     */
+    auto
+    operator++()  //
+        -> Iterator &
+    {
+      auto &&[node, iter] = stack_.back();
+      if (container_.HasChild()) {  // NOLINT
+        // go down to the next level
+        auto *child = container_.GetChild();  // NOLINT
+        container_ = child->GetContainer();
+        if (CompareWithEndKey() < 0) {
+          // keep parent nodes for backtracking
+          stack_.emplace_back(child, GetEmptyIterator(child));
+        } else {
+          // this path is on the rightmost of a scan range, so just go down
+          stack_.front() = std::make_pair(child, GetEmptyIterator(child));
+        }
+        // return a current (i.e., header) position because it may include a payload
+        return *this;
+      }
+
+      if (IterIsOnHeader(iter)) {
+        // if a current position is the header of the rightmost nodes, check a prefix
+        if (has_end_key_ && stack_.size() == 1) {
+          const auto cmp = node->PrefixCmp(end_key_, end_key_len_);
+          if (cmp > 0) {  // a current position exceeds the end key
+            stack_.clear();
+            return *this;
+          }
+          if (cmp < 0) {  // all the remaining child nodes are in the scan range
+            has_end_key_ = false;
+          }
+        }
+
+        // copy a prefix to a current key
+        node->CopyPrefixTo(key_, ++offset_);
+      }
+
+      // forward the iterator
+      Forward(iter);
+      while (IterIsEnd(iter)) {
+        // backtrack to the upper level
+        stack_.pop_back();
+        if (stack_.empty()) return *this;  // scanning has finished
+        std::tie(node, iter) = stack_.back();
+        offset_ = node->GetLevel();
+        Forward(iter);
+      }
+
+      // update a current record and check the end condition
+      GetRecordFrom(iter);
+      stack_.back().second = std::move(iter);
+      if (CompareWithEndKey() > 0) {
+        stack_.clear();  // a current position exceeds the end key
+      }
+
+      return *this;
+    }
+
+    /*##################################################################################
+     * Public utilities
+     *################################################################################*/
+
+    /**
+     * @retval true if this iterator indicates a live record.
+     * @retval false otherwise.
+     */
+    auto
+    HasNext()  //
+        -> bool
+    {
+      while (!stack_.empty()) {
+        if (container_.HasPayload()) return true;  // NOLINT
+        ++(*this);
+      }
+      return false;
+    }
+
+    /**
+     * @return a key indicated by the iterator.
+     */
+    [[nodiscard]] auto
+    GetKey() const  //
+        -> Key
+    {
+      return ConvertFromBinaryKey<Key>(key_, offset_ + 1);
+    }
+
+    /**
+     * @return a payload indicated by the iterator.
+     */
+    [[nodiscard]] auto
+    GetPayload() const  //
+        -> Payload
+    {
+      Payload payload{};
+      memcpy(&payload, &container_, sizeof(Payload));
+      return payload;
+    }
+
+   private:
+    /*##################################################################################
+     * Internal wrappers for iterators
+     *################################################################################*/
+
+    /**
+     * @brief Create an iterator based on a search key.
+     *
+     * Note that if a target node does not have a search key, the position of an
+     * iterator moves to the next record.
+     *
+     * @param node a node to be iterated.
+     * @param partial_key a search key.
+     * @param closed a flag for indicating closed-interval.
+     * @return an iterator that indicates the position of a search key.
+     */
+    static auto
+    GetIterator(  //
+        Node_t *node,
+        const uint8_t partial_key,
+        const bool closed)  //
+        -> Iter_v
+    {
+      return std::visit([&](auto *n) { return Iter_v{n->GetIterator(partial_key, closed)}; },
+                        ConvertToNodeVariant(node));
+    }
+
+    /**
+     * @param node a node to be iterated.
+     * @return an iterator that indicates the begin position of a record region.
+     */
+    static auto
+    GetBeginIterator(Node_t *node)  //
+        -> Iter_v
+    {
+      return std::visit([](auto *n) { return Iter_v{n->begin()}; }, ConvertToNodeVariant(node));
+    }
+
+    /**
+     * @param node a node to be iterated.
+     * @return an iterator that indicates a header of the node.
+     */
+    static auto
+    GetEmptyIterator(Node_t *node)  //
+        -> Iter_v
+    {
+      return std::visit([](auto *n) { return Iter_v{n->GetEmptyIterator()}; },
+                        ConvertToNodeVariant(node));
+    }
+
+    /**
+     * @brief Forward a given iterator to the next position.
+     *
+     * @param iter the internal iterator of a current position.
+     */
+    static void
+    Forward(Iter_v &iter)
+    {
+      std::visit([](auto &&it) { ++it; }, iter);
+    }
+
+    /**
+     * @param iter the internal iterator of a current position.
+     * @retval true if the internal iterator reaches its end position.
+     * @retval false otherwise.
+     */
+    static auto
+    IterIsEnd(const Iter_v &iter)  //
+        -> bool
+    {
+      return std::visit([](const auto &it) { return it.IsEnd(); }, iter);
+    }
+
+    /**
+     * @param iter the internal iterator of a current position.
+     * @retval true if the iterator indicates a header.
+     * @retval false otherwise.
+     */
+    static auto
+    IterIsOnHeader(const Iter_v &iter)  //
+        -> bool
+    {
+      return std::visit([](const auto &it) { return it.IsEmpty(); }, iter);
+    }
+
+    /**
+     * @brief Copy a key/value pair from the record region of a corresponding node.
+     *
+     * @param iter the internal iterator of a current position.
+     */
+    void
+    GetRecordFrom(const Iter_v &iter)
+    {
+      std::visit([&](const auto &it) { std::tie(key_[offset_], container_) = *it; }, iter);
+    }
+
+    /*##################################################################################
+     * Internal utilities
+     *################################################################################*/
+
+    /**
+     * @retval a negative value if the iterator does not reach the end key.
+     * @retval a positive value if the iterator has exceeded the end key.
+     * @retval zero if the iterator partially/completely matches the end key.
+     */
+    [[nodiscard]] auto
+    CompareWithEndKey() const  //
+        -> int
+    {
+      if (!has_end_key_ || stack_.size() > 1) return -1;
+
+      const int cur_key = key_[offset_];
+      const int end_key = end_key_[offset_];
+      const auto cmp = cur_key - end_key;
+      return (!end_is_closed_ && offset_ == end_key_len_ - 1 && cmp == 0) ? 1 : cmp;
+    }
+
+    /**
+     * @brief Search and stack nodes/iterators for scanning.
+     *
+     * Note that this function assumes that a search key is copied in `key_` before
+     * calling this function.
+     *
+     * @param node a root node for searching.
+     * @param key_len the length of a search key.
+     * @param closed a flag for indicating the begin position is closed-interval.
+     */
+    void
+    SearchTargetNode(  //
+        Node_t *node,
+        const int64_t key_len,
+        const bool closed)
+    {
+      // check the leftmost path to find the begin position
+      auto &&iter = GetEmptyIterator(node);
+      while (node->HasSamePrifixWith(key_, key_len, offset_)) {
+        if (offset_ >= key_len) {  // exceeds the search key
+          iter = GetBeginIterator(node);
+          break;
+        }
+
+        // search a record region
+        const auto partial_key = key_[offset_];
+        iter = GetIterator(node, partial_key, kClosed);
+        if (IterIsEnd(iter)) break;  // exceeds the search key
+        GetRecordFrom(iter);
+        if (key_[offset_] > partial_key) break;  // exceeds the search key
+        if (offset_ + 1 == key_len) {            // found the search key
+          if (closed) break;
+          container_ = Container{};  // ignore the current position
+          break;
+        }
+        if (!container_.HasChild()) {  // partial key matching has failed // NOLINT
+          container_ = Container{};    // ignore the current position
+          break;
+        }
+
+        // go down to the next level
+        if (!has_end_key_ || !stack_.empty()) {
+          // keep parent nodes for backtracking
+          stack_.emplace_back(node, std::move(iter));
+        } else if (auto p_cmp = node->PrefixCmp(end_key_, end_key_len_); p_cmp < 0) {
+          // the prefix is smaller than the end key, so all the remaining records are in range
+          stack_.emplace_back(node, std::move(iter));
+          has_end_key_ = false;
+        } else if (auto r_cmp = CompareWithEndKey(); p_cmp > 0 || r_cmp > 0) {
+          // the prefix exceeds the end key
+          stack_.clear();
+          return;
+        } else if (r_cmp < 0) {
+          // this node is a root of a partial tree for scanning
+          stack_.emplace_back(node, std::move(iter));
+        }
+        node = container_.GetChild();  // NOLINT
+        ++offset_;
+      }
+      stack_.emplace_back(node, std::move(iter));  // NOLINT
+    }
+
+    /*##################################################################################
+     * Internal member variables
+     *################################################################################*/
+
+    /// the stack of iterators for each level.
+    IterStack_t stack_{};
+
+    /// the container of a current position.
+    Container container_{};
+
+    /// the offset value of a current position.
+    int64_t offset_{0};
+
+    /// the length of the end key if exist.
+    int64_t end_key_len_{0};
+
+    /// a flag for indicating this scanning has the end key.
+    bool has_end_key_{false};
+
+    /// a flag for indicating the end position is closed-interval.
+    bool end_is_closed_{false};
+
+    /// the actual key data of a current position.
+    uint8_t key_[kMaxVarLenDataSize]{};
+
+    /// the actual key data of the end key.
+    uint8_t end_key_[kMaxVarLenDataSize]{};
+  };
 
   /*####################################################################################
    * Public constructors and assignment operators
@@ -121,9 +528,9 @@ class Art
   Scan(  //
       const ScanKey &begin_key = std::nullopt,
       const ScanKey &end_key = std::nullopt)  //
-  // -> RecordIterator_t
+      -> Iterator
   {
-    return kSuccess;
+    return Iterator{begin_key, end_key, root_};
   }
 
   /*####################################################################################
@@ -148,7 +555,7 @@ class Art
     const auto *binary_key = ConvertToBinaryKey(key);
     auto &&stack = SearchTargetNode(binary_key, key_len);
     auto [node, offset] = stack.back();
-    if (offset < key_len - 1) {
+    if (offset < key_len - 1 || offset < node->GetLevel()) {
       // prefix mathing failed
       InsertNewNodes(stack, binary_key, key_len, payload);
       return kSuccess;
@@ -204,7 +611,7 @@ class Art
     const auto *binary_key = ConvertToBinaryKey(key);
     auto &&stack = SearchTargetNode(binary_key, key_len);
     auto [node, offset] = stack.back();
-    if (offset < key_len - 1) {
+    if (offset < key_len - 1 || offset < node->GetLevel()) {
       // prefix mathing failed
       InsertNewNodes(stack, binary_key, key_len, payload);
       return kSuccess;
@@ -320,8 +727,37 @@ class Art
 
  private:
   /*####################################################################################
+   * Internal constants
+   *##################################################################################*/
+
+  /// a flag for indicating closed intervals.
+  static constexpr bool kClosed = true;
+
+  /// a flag for indicating open intervals.
+  static constexpr bool kOpen = false;
+
+  /*####################################################################################
    * Internal wrapper functions for each node type
    *##################################################################################*/
+
+  static auto
+  ConvertToNodeVariant(Node_t *node)  //
+      -> Node_v
+  {
+    switch (node->GetNodeType()) {
+      case NodeType::kNode4:
+        return Node_v{reinterpret_cast<Node4_t *>(node)};
+      case NodeType::kNode16:
+        return Node_v{reinterpret_cast<Node16_t *>(node)};
+      case NodeType::kNode48:
+        return Node_v{reinterpret_cast<Node48_t *>(node)};
+      case NodeType::kNode256:
+        return Node_v{reinterpret_cast<Node256_t *>(node)};
+      default:
+        assert(false);  // do nothing (codes do not reach here)
+        return Node_v{};
+    }
+  }
 
   /**
    * @brief Search a payload container by using a given key.
@@ -337,27 +773,8 @@ class Art
       const uint8_t partial_key)  //
       -> Container *
   {
-    switch (node->GetNodeType()) {
-      case NodeType::kNode4: {
-        auto *node_4 = reinterpret_cast<Node4_t *>(node);
-        return node_4->SearchContainer(partial_key);
-      }
-      case NodeType::kNode16: {
-        auto *node_16 = reinterpret_cast<Node16_t *>(node);
-        return node_16->SearchContainer(partial_key);
-      }
-      case NodeType::kNode48: {
-        auto *node_48 = reinterpret_cast<Node48_t *>(node);
-        return node_48->SearchContainer(partial_key);
-      }
-      case NodeType::kNode256: {
-        auto *node_256 = reinterpret_cast<Node256_t *>(node);
-        return node_256->SearchContainer(partial_key);
-      }
-      default:
-        assert(false);  // do nothing (codes do not reach here)
-        return nullptr;
-    }
+    return std::visit([&](auto *n) { return n->SearchContainer(partial_key); },
+                      ConvertToNodeVariant(node));
   }
 
   /**
@@ -377,30 +794,7 @@ class Art
       const uint8_t key,
       const T payload)
   {
-    switch (node->GetNodeType()) {
-      case NodeType::kNode4: {
-        auto *node_4 = reinterpret_cast<Node4_t *>(node);
-        node_4->InsertRecord(key, payload);
-        break;
-      }
-      case NodeType::kNode16: {
-        auto *node_16 = reinterpret_cast<Node16_t *>(node);
-        node_16->InsertRecord(key, payload);
-        break;
-      }
-      case NodeType::kNode48: {
-        auto *node_48 = reinterpret_cast<Node48_t *>(node);
-        node_48->InsertRecord(key, payload);
-        break;
-      }
-      case NodeType::kNode256: {
-        auto *node_256 = reinterpret_cast<Node256_t *>(node);
-        node_256->InsertRecord(key, payload);
-        break;
-      }
-      default:
-        assert(false);  // do nothing (codes do not reach here)
-    }
+    std::visit([&](auto *n) { n->InsertRecord(key, payload); }, ConvertToNodeVariant(node));
   }
 
   /**
@@ -416,30 +810,7 @@ class Art
       const uint8_t key,
       Node_t *child)
   {
-    switch (node->GetNodeType()) {
-      case NodeType::kNode4: {
-        auto *node_4 = reinterpret_cast<Node4_t *>(node);
-        node_4->UpdateChild(key, child);
-        break;
-      }
-      case NodeType::kNode16: {
-        auto *node_16 = reinterpret_cast<Node16_t *>(node);
-        node_16->UpdateChild(key, child);
-        break;
-      }
-      case NodeType::kNode48: {
-        auto *node_48 = reinterpret_cast<Node48_t *>(node);
-        node_48->UpdateChild(key, child);
-        break;
-      }
-      case NodeType::kNode256: {
-        auto *node_256 = reinterpret_cast<Node256_t *>(node);
-        node_256->UpdateChild(key, child);
-        break;
-      }
-      default:
-        assert(false);  // do nothing (codes do not reach here)
-    }
+    std::visit([&](auto *n) { n->UpdateChild(key, child); }, ConvertToNodeVariant(node));
   }
 
   /**
@@ -450,45 +821,19 @@ class Art
   static void
   DeleteChildren(Node_t *node)
   {
-    switch (node->GetNodeType()) {
-      case NodeType::kNode4: {
-        auto *node_4 = reinterpret_cast<Node4_t *>(node);
-        for (auto [key, container] : *node_4) {
-          if (container.HasChild()) {              // NOLINT
-            DeleteChildren(container.GetChild());  // NOLINT
-          }
-        }
-        break;
-      }
-      case NodeType::kNode16: {
-        auto *node_16 = reinterpret_cast<Node16_t *>(node);
-        for (auto [key, container] : *node_16) {
-          if (container.HasChild()) {              // NOLINT
-            DeleteChildren(container.GetChild());  // NOLINT
-          }
-        }
-        break;
-      }
-      case NodeType::kNode48: {
-        auto *node_48 = reinterpret_cast<Node48_t *>(node);
-        for (auto [key, container] : *node_48) {
-          if (container.HasChild()) {              // NOLINT
-            DeleteChildren(container.GetChild());  // NOLINT
-          }
-        }
-        break;
-      }
-      case NodeType::kNode256: {
-        auto *node_256 = reinterpret_cast<Node256_t *>(node);
-        for (auto [key, container] : *node_256) {
-          if (container.HasChild()) {              // NOLINT
-            DeleteChildren(container.GetChild());  // NOLINT
-          }
-        }
-        break;
-      }
-      default:
-        assert(false);  // do nothing (codes do not reach here)
+    try {
+      std::visit(
+          [](auto *n) {
+            for (auto &&iter = n->begin(); iter != n->end(); ++iter) {
+              auto [key, container] = *iter;
+              if (container.HasChild()) {              // NOLINT
+                DeleteChildren(container.GetChild());  // NOLINT
+              }
+            }
+          },
+          ConvertToNodeVariant(node));
+    } catch (std::bad_variant_access &e) {
+      // ignore bad accesses
     }
 
     delete node;
@@ -503,36 +848,13 @@ class Art
    */
   auto
   ExpandNode(  //
-      std::vector<std::pair<Node_t *, size_t>> &stack,
+      Stack_t &stack,
       const uint8_t *key)  //
       -> Node_t *
   {
     // create an expanded node
     auto *node = stack.back().first;
-    Node_t *new_node{};
-    switch (node->GetNodeType()) {
-      case NodeType::kNode4: {
-        const auto *node_4 = reinterpret_cast<const Node4_t *>(node);
-        auto *node_16 = new Node16_t{node_4};
-        new_node = reinterpret_cast<Node_t *>(node_16);
-        break;
-      }
-      case NodeType::kNode16: {
-        const auto *node_16 = reinterpret_cast<const Node16_t *>(node);
-        auto *node_48 = new Node48_t{node_16};
-        new_node = reinterpret_cast<Node_t *>(node_48);
-        break;
-      }
-      case NodeType::kNode48: {
-        const auto *node_48 = reinterpret_cast<const Node48_t *>(node);
-        auto *node_256 = new Node256_t{node_48};
-        new_node = reinterpret_cast<Node_t *>(node_256);
-        break;
-      }
-      case NodeType::kNode256:
-      default:
-        assert(false);  // do nothing (codes do not reach here)
-    }
+    auto *new_node = std::visit([](auto *n) { return n->Expand(); }, ConvertToNodeVariant(node));
 
     // apply the changes to the tree
     stack.pop_back();
@@ -549,39 +871,20 @@ class Art
     return new_node;
   }
 
+  /**
+   * @brief Shrink a given node to the lower capacity.
+   *
+   * @param stack a stack of traversed nodes.
+   * @param key a binary key.
+   */
   void
   ShrinkNode(  //
-      std::vector<std::pair<Node_t *, size_t>> &stack,
+      Stack_t &stack,
       const uint8_t *key)
   {
     // create a shrinked node
     auto *node = stack.back().first;
-    Node_t *new_node{nullptr};
-    switch (node->GetNodeType()) {
-      case NodeType::kNode4: {
-        break;  // do nothing
-      }
-      case NodeType::kNode16: {
-        const auto *node_16 = reinterpret_cast<const Node16_t *>(node);
-        auto *node_4 = new Node4_t{node_16};
-        new_node = reinterpret_cast<Node_t *>(node_4);
-        break;
-      }
-      case NodeType::kNode48: {
-        const auto *node_48 = reinterpret_cast<const Node48_t *>(node);
-        auto *node_16 = new Node16_t{node_48};
-        new_node = reinterpret_cast<Node_t *>(node_16);
-        break;
-      }
-      case NodeType::kNode256: {
-        const auto *node_256 = reinterpret_cast<const Node256_t *>(node);
-        auto *node_48 = new Node48_t{node_256};
-        new_node = reinterpret_cast<Node_t *>(node_48);
-        break;
-      }
-      default:
-        assert(false);  // do nothing (codes do not reach here)
-    }
+    auto *new_node = std::visit([](auto *n) { return n->Shrink(); }, ConvertToNodeVariant(node));
 
     // apply the changes to the tree
     stack.pop_back();
@@ -623,7 +926,7 @@ class Art
    */
   void
   InsertNewNodes(  //
-      std::vector<std::pair<Node_t *, size_t>> &stack,
+      Stack_t &stack,
       const uint8_t *key,
       const size_t key_len,
       const Payload payload)
@@ -665,8 +968,12 @@ class Art
     // insert new inner/leaf nodes
     offset += match_len;
     const auto partial_key = key[offset++];
-    auto *new_node = Node4_t::CreateNodes(key, key_len, offset, payload);
-    new_inner->InsertRecord(partial_key, new_node);
+    if (offset < key_len) {
+      auto *new_node = Node4_t::CreateNodes(key, key_len, offset, payload);
+      new_inner->InsertRecord(partial_key, new_node);
+    } else {
+      new_inner->InsertRecord(partial_key, payload);
+    }
 
     // insert the original inner node
     new_inner->InsertRecord(node->GetPrefixAt(match_len), node);
@@ -692,16 +999,16 @@ class Art
   auto
   SearchTargetNode(  //
       const uint8_t *key,
-      const size_t key_len) const  //
-      -> std::vector<std::pair<Node_t *, size_t>>
+      const int64_t key_len) const  //
+      -> Stack_t
   {
-    std::vector<std::pair<Node_t *, size_t>> stack{};
+    Stack_t stack{};
     stack.reserve(sizeof(Key));
     auto *node = root_;
-    size_t offset = 0;
+    int64_t offset = 0;
     stack.emplace_back(node, offset);
 
-    while (node->CompressedKeyHasSamePrifixWith(key, key_len, offset)) {
+    while (node->HasSamePrifixWith(key, key_len, offset)) {
       if (offset + 1 >= key_len) {
         // reach the leaf node for a give key
         stack.back().second = offset;

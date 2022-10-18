@@ -80,7 +80,7 @@ class NodeHeader
         is_removed_{0},
         record_count_{0},
         deleted_count_{0},
-        level_{static_cast<uint8_t>(offset)}
+        level_{static_cast<uint32_t>(offset) + static_cast<uint32_t>(match_len)}
   {
     // set a key prefix
     prefix_.length = match_len;
@@ -147,6 +147,27 @@ class NodeHeader
   }
 
   /**
+   * @param key a key to be compared.
+   * @param key_len the length of the given key.
+   * @retval a negative value if the given key is smaller than the compressed key.
+   * @retval a positive value if the given key is larger than the compressed key.
+   * @retval zero otherwise.
+   */
+  [[nodiscard]] constexpr auto
+  PrefixCmp(  //
+      const uint8_t *key,
+      const size_t key_len) const  //
+      -> int
+  {
+    if (prefix_.length == 0) return 0;
+
+    const auto offset = level_ - prefix_.length;
+    const auto suffix_len = key_len - offset;
+    const auto comp_len = (prefix_.length < suffix_len) ? prefix_.length : suffix_len;
+    return memcmp(prefix_.key, &(key[offset]), comp_len);
+  }
+
+  /**
    * @return a node type (kNode4/16/48/256).
    */
   [[nodiscard]] constexpr auto
@@ -164,6 +185,16 @@ class NodeHeader
       -> size_t
   {
     return record_count_;
+  }
+
+  /**
+   * @return the number of records in this node (includes deleted ones).
+   */
+  [[nodiscard]] constexpr auto
+  GetLevel() const  //
+      -> size_t
+  {
+    return level_;
   }
 
   /**
@@ -185,6 +216,16 @@ class NodeHeader
       -> uint8_t
   {
     return prefix_.key[pos];
+  }
+
+  /**
+   * @return the embedded container in a header.
+   */
+  [[nodiscard]] constexpr auto
+  GetContainer() const  //
+      -> Container
+  {
+    return payload_;
   }
 
   /**
@@ -230,7 +271,6 @@ class NodeHeader
   void
   ReducePrefix(const size_t reduce_len)
   {
-    level_ += reduce_len;
     prefix_.length -= reduce_len;
     memmove(&(prefix_.key[0]), &(prefix_.key[reduce_len]), prefix_.length);
   }
@@ -303,10 +343,10 @@ class NodeHeader
    * @retval false otherwise.
    */
   auto
-  CompressedKeyHasSamePrifixWith(  //
+  HasSamePrifixWith(  //
       const uint8_t *key,
       const size_t key_len,
-      size_t &offset) const  //
+      int64_t &offset) const  //
       -> bool
   {
     if (key_len - offset >= prefix_.length
@@ -331,7 +371,7 @@ class NodeHeader
       size_t offset) const  //
       -> size_t
   {
-    const auto suf_key_len = key_len - offset;
+    const auto suf_key_len = key_len - offset - 1;
     const auto check_len = (suf_key_len < prefix_.length) ? suf_key_len : prefix_.length;
 
     size_t match_len = 0;
@@ -341,6 +381,21 @@ class NodeHeader
     }
 
     return match_len;
+  }
+
+  /**
+   * @brief Copy the compressed key of this node to a given key.
+   *
+   * @param key a target key region.
+   * @param offset an offset value for indicating the begin position.
+   */
+  void
+  CopyPrefixTo(  //
+      uint8_t *key,
+      int64_t &offset)
+  {
+    memcpy(&(key[offset]), prefix_.key, prefix_.length);
+    offset += prefix_.length;
   }
 
  private:

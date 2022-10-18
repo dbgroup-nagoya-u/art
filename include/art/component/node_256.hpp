@@ -25,6 +25,10 @@
 namespace dbgroup::index::art::component
 {
 
+// forward declarations for node expansion/shrink
+template <class Payload>
+class Node48;
+
 /**
  * @brief A class for representing nodes with a capacity of 256.
  *
@@ -40,6 +44,7 @@ class Node256
 
   using Container = PayloadContainer<Payload>;
   using Node = NodeHeader<Payload>;
+  using Node48_t = Node48<Payload>;
   using Header = Node;
 
   /*####################################################################################
@@ -58,6 +63,13 @@ class Node256
      *################################################################################*/
 
     /**
+     * @brief Create an empty (indicating a header position) iterator.
+     *
+     * @param node a node to be scanned.
+     */
+    explicit constexpr Iterator(const Node256 *node) : node_{node}, pos_{-1} {}
+
+    /**
      * @brief Create a new iterator.
      *
      * @param node a node to be scanned.
@@ -66,19 +78,38 @@ class Node256
     constexpr Iterator(  //
         const Node256 *node,
         const size_t pos)
-        : node_{node}, pos_{pos}
+        : node_{node}, pos_{static_cast<int64_t>(pos)}
     {
-      while (pos_ < k256 && node_->containers_[pos_].IsEmpty()) {
+      while (pos_ < static_cast<int64_t>(k256) && node_->containers_[pos_].IsEmpty()) {
         // forward until the next not empty key
         ++pos_;
       }
     }
 
-    Iterator(const Iterator &) = delete;
-    Iterator(Iterator &&) = delete;
+    /**
+     * @brief Create a new iterator.
+     *
+     * @param node a node to be scanned.
+     * @param partial_key a search key for indicating a begin position.
+     * @param closed a flag for indicating a closed-interval.
+     */
+    constexpr Iterator(  //
+        const Node256 *node,
+        const uint8_t partial_key,
+        const bool closed)
+        : node_{node}, pos_{partial_key + (closed ? 0 : 1)}
+    {
+      while (pos_ < static_cast<int64_t>(k256) && node_->containers_[pos_].IsEmpty()) {
+        // forward until the next not empty key
+        ++pos_;
+      }
+    }
 
-    auto operator=(const Iterator &) -> Iterator & = delete;
-    auto operator=(Iterator &&) -> Iterator & = delete;
+    Iterator(const Iterator &) = default;
+    Iterator(Iterator &&) noexcept = default;
+
+    auto operator=(const Iterator &) -> Iterator & = default;
+    auto operator=(Iterator &&) noexcept -> Iterator & = default;
 
     /*##################################################################################
      * Public destructors
@@ -87,7 +118,7 @@ class Node256
     ~Iterator() = default;
 
     /*##################################################################################
-     * Public utilities
+     * Public operators
      *################################################################################*/
 
     /**
@@ -109,7 +140,7 @@ class Node256
     operator++()  //
         -> Iterator &
     {
-      while (++pos_ < k256 && node_->containers_[pos_].IsEmpty()) {
+      while (++pos_ < static_cast<int64_t>(k256) && node_->containers_[pos_].IsEmpty()) {
         // forward until the next not empty key
       }
       return *this;
@@ -126,6 +157,32 @@ class Node256
       return {pos_, node_->containers_[pos_]};
     }
 
+    /*##################################################################################
+     * Public utilities
+     *################################################################################*/
+
+    /**
+     * @retval true if this iterator does not indicate any position.
+     * @retval false otherwise.
+     */
+    [[nodiscard]] constexpr auto
+    IsEmpty() const  //
+        -> bool
+    {
+      return pos_ < 0;
+    }
+
+    /**
+     * @retval true if this iterator reaches the end position of a corresponding node.
+     * @retval false otherwise.
+     */
+    [[nodiscard]] constexpr auto
+    IsEnd() const  //
+        -> bool
+    {
+      return pos_ >= static_cast<int64_t>(k256);
+    }
+
    private:
     /*##################################################################################
      * Internal member variables
@@ -135,7 +192,7 @@ class Node256
     const Node256 *node_{nullptr};
 
     /// a current position.
-    size_t pos_{0};
+    int64_t pos_{0};
   };
 
   /*####################################################################################
@@ -168,6 +225,35 @@ class Node256
    *##################################################################################*/
 
   ~Node256() = default;
+
+  /*####################################################################################
+   * Public builders
+   *##################################################################################*/
+
+  /**
+   * @brief A dummy function for std::variant (this function must not be called).
+   *
+   * @return nullptr.
+   */
+  auto
+  Expand()  //
+      -> Node *
+  {
+    assert(false);
+    return nullptr;
+  }
+
+  /**
+   * @brief Shrink this node to a smaller capacity.
+   *
+   * @return a shrinked node.
+   */
+  auto
+  Shrink()  //
+      -> Node *
+  {
+    return reinterpret_cast<Node *>(new Node48_t{this});
+  }
 
   /*####################################################################################
    * Public utilities
@@ -220,6 +306,33 @@ class Node256
       Node *child)
   {
     containers_[key] = Container{child};
+  }
+
+  /**
+   * @brief Create an iterator based on a search key.
+   *
+   * Note that if a target node does not have a search key, the position of an iterator
+   * moves to the next record.
+   *
+   * @param partial_key a search key.
+   * @param closed a flag for indicating closed-interval.
+   * @return an iterator that indicates the position of a search key.
+   */
+  [[nodiscard]] constexpr auto
+  GetIterator(  //
+      const uint8_t partial_key,
+      const bool closed) const -> Iterator
+  {
+    return Iterator{this, partial_key, closed};
+  }
+
+  /**
+   * @return an iterator that indicates a header of the node.
+   */
+  [[nodiscard]] constexpr auto
+  GetEmptyIterator() const -> Iterator
+  {
+    return Iterator{this};
   }
 
   /*####################################################################################
