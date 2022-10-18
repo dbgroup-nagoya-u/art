@@ -308,24 +308,16 @@ class Node16
   /**
    * @brief Search records by using a given key.
    *
-   * @param partial_key a search key.
+   * @param key a search key.
    * @retval a container address if this node includes the given key.
    * @retval nullptr otherwise.
    */
   auto
-  SearchContainer(const uint8_t partial_key)  //
+  SearchContainer(const uint8_t key)  //
       -> Container *
   {
-    // perform sequential search
-    Container *container = nullptr;
-    const auto rec_count = header_.GetRecordCount();
-    for (size_t i = 0; i < rec_count; ++i) {
-      if (keys_[i] == partial_key) {
-        container = &(containers_[i]);
-        break;
-      }
-    }
-    return container;
+    const auto pos = SearchPosition(key);
+    return (pos < 0) ? nullptr : &(containers_[pos]);
   }
 
   /**
@@ -361,13 +353,8 @@ class Node16
       const uint8_t key,
       Node *child)
   {
-    const auto rec_count = header_.GetRecordCount();
-    for (size_t i = 0; i < rec_count; ++i) {
-      if (keys_[i] == key) {
-        containers_[i] = Container{child};
-        break;
-      }
-    }
+    const auto pos = SearchPosition(key);
+    containers_[pos] = Container{child};
   }
 
   /**
@@ -416,6 +403,40 @@ class Node16
   }
 
  private:
+  /*####################################################################################
+   * Internal utility functions
+   *##################################################################################*/
+
+  /**
+   * @param partial_key a search key.
+   * @retval the corresponding position of a search key if this node has it.
+   * @retval a negative value otherwise.
+   */
+  [[nodiscard]] auto
+  SearchPosition(const uint8_t partial_key)  //
+      -> int64_t
+  {
+    const auto rec_count = header_.GetRecordCount();
+
+    if constexpr (kHasSSE2) {
+      // use SIMD
+      __m128i node_key{};
+      memcpy(&node_key, keys_, sizeof(__m128i));
+      const auto search_key = _mm_set1_epi8(partial_key);
+      const auto cmp = _mm_cmpeq_epi8(search_key, node_key);
+      const auto mask = (1U << rec_count) - 1U;
+      const auto bit_field = static_cast<uint32_t>(_mm_movemask_epi8(cmp)) & mask;
+      if (bit_field > 0) return __builtin_ctz(bit_field);
+    } else {
+      // perform linear search
+      for (size_t i = 0; i < rec_count; ++i) {
+        if (keys_[i] == partial_key) return i;
+      }
+    }
+
+    return -1;
+  }
+
   /*####################################################################################
    * Internal member variables
    *##################################################################################*/
