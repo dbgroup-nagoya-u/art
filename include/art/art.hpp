@@ -137,7 +137,7 @@ class Art
      * @retval true if this iterator indicates a live record.
      * @retval false otherwise.
      */
-    explicit operator bool() { return HasNext(); }
+    explicit operator bool() { return HasRecord(); }
 
     /**
      * @retval 1st: a partial key of a current position.
@@ -220,7 +220,7 @@ class Art
      * @retval false otherwise.
      */
     auto
-    HasNext()  //
+    HasRecord()  //
         -> bool
     {
       while (!stack_.empty()) {
