@@ -52,10 +52,14 @@
     "gflags",
     "GLOG",
     "gtest",
+    "ICDE",
+    "Kemper",
     "libgflags",
     "mimalloc",
+    "Neumann",
     "NOLINT",
     "pthread",
+    "SIMD",
     "Wextra"
   ],
   //

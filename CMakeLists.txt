@@ -17,16 +17,19 @@ project(
 set(ART_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
 
 #--------------------------------------------------------------------------------------#
-# Configure garbage collector
-#--------------------------------------------------------------------------------------#
-# add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/external/memory-manager")
-
-#--------------------------------------------------------------------------------------#
-# Configure ART
+# ART's configurations
 #--------------------------------------------------------------------------------------#
 
 # check this machine can use SSE2 instructions
 cmake_host_system_information(RESULT ART_HAS_SSE2 QUERY HAS_SSE2)
+
+option(ART_USE_SIMD_IF_POSSIBLE "Use SSE2 instructions if possible." ON)
+set(ART_MAX_VARLEN_DATA_SIZE "128" CACHE STRING "The expected maximum size of a variable-length data.")
+
+#--------------------------------------------------------------------------------------#
+# Configure garbage collector
+#--------------------------------------------------------------------------------------#
+# add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/external/memory-manager")
 
 #--------------------------------------------------------------------------------------#
 # Build targets
@@ -38,7 +41,8 @@ if(NOT TARGET art::art)
     "cxx_std_17"
   )
   target_compile_definitions(art INTERFACE
-    $<$<BOOL:${ART_HAS_SSE2}>:ART_HAS_SSE2>
+    ART_MAX_VARLEN_DATA_SIZE=${ART_MAX_VARLEN_DATA_SIZE}
+    $<$<AND:$<BOOL:${ART_USE_SIMD_IF_POSSIBLE}>,${ART_HAS_SSE2}>:ART_USE_SSE2>
   )
   target_include_directories(art INTERFACE
     "${ART_SOURCE_DIR}/include"

@@ -16,6 +16,11 @@ sudo apt update && sudo apt install -y build-essential cmake
 
 ### Build Options
 
+#### Tuning Parameters
+
+- `ART_USE_SIMD_IF_POSSIBLE`: Use SSE2 instructions if possible (default `ON`).
+- `ART_MAX_VARLEN_DATA_SIZE`: The expected maximum size of a variable-length data (default `128`).
+
 #### Build Options for Unit Testing
 
 - `ART_BUILD_TESTS`: Building unit tests for this library if `ON` (default `OFF`).
