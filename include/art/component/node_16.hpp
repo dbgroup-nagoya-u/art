@@ -17,6 +17,10 @@
 #ifndef ART_COMPONENT_NODE_16_HPP
 #define ART_COMPONENT_NODE_16_HPP
 
+#ifdef ART_HAS_SSE2
+#include <emmintrin.h>
+#endif
+
 #include <algorithm>
 
 // local sources

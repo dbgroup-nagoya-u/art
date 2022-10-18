@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION "3.8")
+cmake_minimum_required(VERSION "3.10")
 
 # decline in-source build
 if("${CMAKE_SOURCE_DIR}" STREQUAL "${CMAKE_BINARY_DIR}")
@@ -22,6 +22,13 @@ set(ART_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
 # add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/external/memory-manager")
 
 #--------------------------------------------------------------------------------------#
+# Configure ART
+#--------------------------------------------------------------------------------------#
+
+# check this machine can use SSE2 instructions
+cmake_host_system_information(RESULT ART_HAS_SSE2 QUERY HAS_SSE2)
+
+#--------------------------------------------------------------------------------------#
 # Build targets
 #--------------------------------------------------------------------------------------#
 
@@ -30,8 +37,9 @@ if(NOT TARGET art::art)
   target_compile_features(art INTERFACE
     "cxx_std_17"
   )
-  # target_compile_definitions(art INTERFACE
-  # )
+  target_compile_definitions(art INTERFACE
+    $<$<BOOL:${ART_HAS_SSE2}>:ART_HAS_SSE2>
+  )
   target_include_directories(art INTERFACE
     "${ART_SOURCE_DIR}/include"
   )
