@@ -400,6 +400,7 @@ class Art
         GetRecordFrom(iter);
         if (key_[offset_] > partial_key) break;  // exceeds the search key
         if (offset_ + 1 == key_len) {            // found the search key
+          has_end_key_ = (node->PrefixCmp(end_key_, end_key_len_) >= 0);
           if (closed) break;
           container_ = Container{};  // ignore the current position
           break;
