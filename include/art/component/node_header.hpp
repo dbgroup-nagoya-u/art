@@ -149,8 +149,8 @@ class NodeHeader
   /**
    * @param key a key to be compared.
    * @param key_len the length of the given key.
-   * @retval a negative value if the given key is smaller than the compressed key.
-   * @retval a positive value if the given key is larger than the compressed key.
+   * @retval a negative value if the compressed key is smaller than the given key.
+   * @retval a positive value if the compressed key is larger than the given key.
    * @retval zero otherwise.
    */
   [[nodiscard]] constexpr auto

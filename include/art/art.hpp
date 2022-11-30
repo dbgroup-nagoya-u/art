@@ -162,7 +162,7 @@ class Art
         // go down to the next level
         auto *child = container_.GetChild();  // NOLINT
         container_ = child->GetContainer();
-        if (CompareWithEndKey() < 0) {
+        if (CompareWithEndKey(offset_) < 0) {
           // keep parent nodes for backtracking
           stack_.emplace_back(child, GetEmptyIterator(child));
         } else {
@@ -204,7 +204,7 @@ class Art
       // update a current record and check the end condition
       GetRecordFrom(iter);
       stack_.back().second = std::move(iter);
-      if (CompareWithEndKey() > 0) {
+      if (CompareWithEndKey(offset_) > 0) {
         stack_.clear();  // a current position exceeds the end key
       }
 
@@ -345,6 +345,10 @@ class Art
     void
     GetRecordFrom(const Iter_v &iter)
     {
+      if (IterIsEnd(iter)) {
+        container_ = Container{};
+        return;
+      }
       std::visit([&](const auto &it) { std::tie(key_[offset_], container_) = *it; }, iter);
     }
 
@@ -358,15 +362,16 @@ class Art
      * @retval zero if the iterator partially/completely matches the end key.
      */
     [[nodiscard]] auto
-    CompareWithEndKey() const  //
+    CompareWithEndKey(const size_t offset) const  //
         -> int
     {
       if (!has_end_key_ || stack_.size() > 1) return -1;
 
-      const int cur_key = key_[offset_];
-      const int end_key = end_key_[offset_];
+      const int cur_key = key_[offset];
+      const int end_key = end_key_[offset];
       const auto cmp = cur_key - end_key;
-      return (!end_is_closed_ && offset_ == end_key_len_ - 1 && cmp == 0) ? 1 : cmp;
+      const size_t bottom_offset = end_key_len_ - 1;
+      return (!end_is_closed_ && offset == bottom_offset && cmp == 0) ? 1 : cmp;
     }
 
     /**
@@ -386,50 +391,79 @@ class Art
         const bool closed)
     {
       // check the leftmost path to find the begin position
-      auto &&iter = GetEmptyIterator(node);
-      while (node->HasSamePrifixWith(key_, key_len, offset_)) {
-        if (offset_ >= key_len) {  // exceeds the search key
-          iter = GetBeginIterator(node);
+      IterStack_t stack{};
+      while (true) {
+        // check a compressed key
+        const auto p_cmp = node->PrefixCmp(key_, key_len);
+        if (p_cmp < 0) {
+          // the prefix is smaller than the begin key
+          container_ = Container{};  // ignore the current position in a parent node
+          --offset_;
           break;
         }
 
-        // search a record region
+        // the prefix is larger than or equal to the begin key
+        node->CopyPrefixTo(key_, offset_);
+        if (p_cmp > 0 || offset_ >= key_len) {
+          // the prefix exceeds the begin key
+          auto &&iter = GetBeginIterator(node);
+          GetRecordFrom(iter);                        // update key_ and container_
+          stack.emplace_back(node, std::move(iter));  // NOLINT
+          break;
+        }
+
+        // the current node has the same prefix, so search a record region
         const auto partial_key = key_[offset_];
-        iter = GetIterator(node, partial_key, kClosed);
-        if (IterIsEnd(iter)) break;  // exceeds the search key
-        GetRecordFrom(iter);
-        if (key_[offset_] > partial_key) break;  // exceeds the search key
-        if (offset_ + 1 == key_len) {            // found the search key
+        auto &&iter = GetIterator(node, partial_key, kClosed);
+        const auto is_end = IterIsEnd(iter);
+        GetRecordFrom(iter);  // update key_ and container_
+        stack.emplace_back(node, std::move(iter));
+
+        // check a current record
+        if (is_end || key_[offset_] > partial_key) break;  // exceed the search key
+        if (offset_ + 1 == key_len) {
+          // found the search key
           if (closed) break;
           container_ = Container{};  // ignore the current position
           break;
         }
-        if (!container_.HasChild()) {  // partial key matching has failed // NOLINT
-          container_ = Container{};    // ignore the current position
-          break;
-        }
 
         // go down to the next level
-        if (!has_end_key_ || !stack_.empty()) {
-          // keep parent nodes for backtracking
-          stack_.emplace_back(node, std::move(iter));
-        } else if (auto p_cmp = node->PrefixCmp(end_key_, end_key_len_); p_cmp < 0) {
-          // the prefix is smaller than the end key, so all the remaining records are in range
-          stack_.emplace_back(node, std::move(iter));
-          has_end_key_ = false;
-        } else if (auto r_cmp = CompareWithEndKey(); p_cmp > 0 || r_cmp > 0) {
-          // the prefix exceeds the end key
-          stack_.clear();
-          return;
-        } else if (r_cmp < 0) {
-          // this node is a root of a partial tree for scanning
-          stack_.emplace_back(node, std::move(iter));
+        if (!container_.HasChild()) {  // NOLINT
+          // there is no child node, so begin from the next record
+          container_ = Container{};  // ignore the current position
+          break;
         }
         node = container_.GetChild();  // NOLINT
         ++offset_;
       }
-      has_end_key_ = (node->PrefixCmp(end_key_, end_key_len_) >= 0);
-      stack_.emplace_back(node, std::move(iter));  // NOLINT
+
+      // compare the current path with the end key and remove useless nodes
+      if (has_end_key_) {
+        size_t offset = 0;
+        for (auto &&[node, iter] : stack) {
+          if (!stack_.empty()) {
+            // parents' prefix is smaller than the end key, so copy all the remaining nodes
+            stack_.emplace_back(node, std::move(iter));
+            continue;
+          }
+
+          offset += node->GetPrefixLength();
+          const auto p_cmp = node->PrefixCmp(end_key_, end_key_len_);
+          const auto r_cmp = CompareWithEndKey(offset++);
+          if (p_cmp > 0 || (p_cmp >= 0 && r_cmp > 0)) {
+            // the prefix is larger than the end key
+            break;
+          }
+          if (p_cmp < 0 || r_cmp < 0) {
+            // the prefix is smaller than the end key, so the partial tree is to be scanned
+            has_end_key_ = p_cmp == 0;
+            stack_.emplace_back(node, std::move(iter));
+            continue;
+          }
+          // the prefix is the same with the end key, so we can ignore a current node in scanning
+        }
+      }
     }
 
     /*##################################################################################
