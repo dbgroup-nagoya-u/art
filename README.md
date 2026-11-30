@@ -1,6 +1,6 @@
 # Adaptive Radix Tree
 
-![Ubuntu-20.04](https://github.com/dbgroup-nagoya-u/art/workflows/Ubuntu-20.04/badge.svg?branch=main)
+[![Ubuntu 26.04](https://github.com/dbgroup-nagoya-u/art/actions/workflows/ubuntu_26.yaml/badge.svg?branch=main)](https://github.com/dbgroup-nagoya-u/art/actions/workflows/ubuntu_26.yaml) [![Ubuntu 24.04](https://github.com/dbgroup-nagoya-u/art/actions/workflows/ubuntu_24.yaml/badge.svg?branch=main)](https://github.com/dbgroup-nagoya-u/art/actions/workflows/ubuntu_24.yaml) [![Ubuntu 22.04](https://github.com/dbgroup-nagoya-u/art/actions/workflows/ubuntu_22.yaml/badge.svg?branch=main)](https://github.com/dbgroup-nagoya-u/art/actions/workflows/ubuntu_22.yaml) [![macOS](https://github.com/dbgroup-nagoya-u/art/actions/workflows/mac.yaml/badge.svg?branch=main)](https://github.com/dbgroup-nagoya-u/art/actions/workflows/mac.yaml)
 
 This repository contains open source implementations of an adaptive radix tree (ART)[^1] for research use. The purpose of this implementation is to reproduce an ART and measure its performance.
 
