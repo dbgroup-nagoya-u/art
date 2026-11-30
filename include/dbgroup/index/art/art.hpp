@@ -18,11 +18,13 @@
 #define ART_DBGROUP_INDEX_ART_ART_HPP_
 
 // C++ standard libraries
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <optional>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -71,6 +73,16 @@ class Art
                               typename Node48_t::Iterator,
                               typename Node256_t::Iterator>;
   using Stack_t = std::vector<std::pair<Node_t*, size_t>>;
+
+  /*##########################################################################*
+   * Public constants
+   *##########################################################################*/
+
+  /// @brief A flag for indicating variable-length keys.
+  static constexpr bool kIsVarKey = std::is_pointer_v<Key>;
+
+  /// @brief The maximum length of keys.
+  static constexpr size_t kMaxKeySize = kIsVarKey ? kMaxVarKeySize : sizeof(Key);
 
   /*##########################################################################*
    * Public internal classes
@@ -249,7 +261,8 @@ class Art
     /**
      * @return a key indicated by the iterator.
      */
-    [[nodiscard]] auto
+    [[nodiscard]]
+    auto
     GetKey() const  //
         -> Key
     {
@@ -259,7 +272,8 @@ class Art
     /**
      * @return a payload indicated by the iterator.
      */
-    [[nodiscard]] auto
+    [[nodiscard]]
+    auto
     GetPayload() const  //
         -> Payload
     {
@@ -300,7 +314,8 @@ class Art
      * @return an iterator that indicates the begin position of a record region.
      */
     static auto
-    GetBeginIterator(Node_t* node)  //
+    GetBeginIterator(  //
+        Node_t* node)  //
         -> Iter_v
     {
       return std::visit([](auto* n) { return Iter_v{n->begin()}; }, ConvertToNodeVariant(node));
@@ -311,7 +326,8 @@ class Art
      * @return an iterator that indicates a header of the node.
      */
     static auto
-    GetEmptyIterator(Node_t* node)  //
+    GetEmptyIterator(  //
+        Node_t* node)  //
         -> Iter_v
     {
       return std::visit([](auto* n) { return Iter_v{n->GetEmptyIterator()}; },
@@ -324,7 +340,8 @@ class Art
      * @param iter the internal iterator of a current position.
      */
     static void
-    Forward(Iter_v& iter)
+    Forward(  //
+        Iter_v& iter)
     {
       std::visit([](auto&& it) { ++it; }, iter);
     }
@@ -335,7 +352,8 @@ class Art
      * @retval false otherwise.
      */
     static auto
-    IterIsEnd(const Iter_v& iter)  //
+    IterIsEnd(               //
+        const Iter_v& iter)  //
         -> bool
     {
       return std::visit([](const auto& it) { return it.IsEnd(); }, iter);
@@ -347,7 +365,8 @@ class Art
      * @retval false otherwise.
      */
     static auto
-    IterIsOnHeader(const Iter_v& iter)  //
+    IterIsOnHeader(          //
+        const Iter_v& iter)  //
         -> bool
     {
       return std::visit([](const auto& it) { return it.IsEmpty(); }, iter);
@@ -359,7 +378,8 @@ class Art
      * @param iter the internal iterator of a current position.
      */
     void
-    GetRecordFrom(const Iter_v& iter)
+    GetRecordFrom(  //
+        const Iter_v& iter)
     {
       if (IterIsEnd(iter)) {
         container_ = Container{};
@@ -377,8 +397,10 @@ class Art
      * @retval a positive value if the iterator has exceeded the end key.
      * @retval zero if the iterator partially/completely matches the end key.
      */
-    [[nodiscard]] auto
-    CompareWithEndKey(const size_t offset) const  //
+    [[nodiscard]]
+    auto
+    CompareWithEndKey(              //
+        const size_t offset) const  //
         -> int
     {
       if (!has_end_key_ || stack_.size() > 1) return -1;
@@ -505,10 +527,10 @@ class Art
     bool end_is_closed_{false};
 
     /// the actual key data of a current position.
-    uint8_t key_[kMaxVarKeySize]{};
+    uint8_t key_[kMaxKeySize]{};
 
     /// the actual key data of the end key.
-    uint8_t end_key_[kMaxVarKeySize]{};
+    uint8_t end_key_[kMaxKeySize]{};
   };
 
   /*##########################################################################*
@@ -559,7 +581,7 @@ class Art
     if (offset < key_len) {
       // search a payload in a current node
       auto* container = SearchContainer(node, binary_key[offset]);
-      if (container == nullptr) return std::nullopt;
+      if (!container) return std::nullopt;
       if (!container->HasChild()) return container->GetPayload();
       node = container->GetChild();  // check child's header
     }
@@ -616,7 +638,7 @@ class Art
       // a node may have a payload in its record region
       const auto partial_key = binary_key[offset];
       auto* container = SearchContainer(node, partial_key);
-      if (container == nullptr) {
+      if (!container) {
         // there is no the same key, so insert a new record
         if (!node->HasCapacity()) {
           // the node is full, so swap to a new node with more capacity
@@ -672,7 +694,7 @@ class Art
       // a node may have a payload in its record region
       const auto partial_key = binary_key[offset];
       auto* container = SearchContainer(node, partial_key);
-      if (container == nullptr) {
+      if (!container) {
         // there is no the same key, so insert a new record
         if (!node->HasCapacity()) {
           // the node is full, so swap to a new node with more capacity
@@ -722,7 +744,7 @@ class Art
       // a node may have a payload in its record region
       const auto partial_key = binary_key[offset];
       auto* container = SearchContainer(node, partial_key);
-      if (container == nullptr) return kKeyNotExist;  // there is no the same key
+      if (!container) return kKeyNotExist;  // there is no the same key
 
       // there is a duplicate key, so check it is a child node
       if (!container->HasChild()) return container->UpdatePayloadIfExist(payload);
@@ -756,7 +778,7 @@ class Art
       // a node may have a payload in its record region
       const auto partial_key = binary_key[offset];
       auto* container = SearchContainer(node, partial_key);
-      if (container == nullptr) return kKeyNotExist;  // there is no the same key
+      if (!container) return kKeyNotExist;  // there is no the same key
 
       // there is a duplicate key, so check existence
       if (container->HasPayload()) {
@@ -778,21 +800,12 @@ class Art
 
  private:
   /*##########################################################################*
-   * Internal constants
-   *##########################################################################*/
-
-  /// a flag for indicating closed intervals.
-  static constexpr bool kClosed = true;
-
-  /// a flag for indicating open intervals.
-  static constexpr bool kOpen = false;
-
-  /*##########################################################################*
    * Internal wrapper functions for each node type
    *##########################################################################*/
 
   static auto
-  ConvertToNodeVariant(Node_t* node)  //
+  ConvertToNodeVariant(  //
+      Node_t* node)      //
       -> Node_v
   {
     switch (node->GetNodeType()) {
@@ -870,7 +883,8 @@ class Art
    * @param node a root node to be deleted.
    */
   static void
-  DeleteChildren(Node_t* node)
+  DeleteChildren(  //
+      Node_t* node)
   {
     try {
       std::visit(
@@ -883,8 +897,8 @@ class Art
             }
           },
           ConvertToNodeVariant(node));
-    } catch (std::bad_variant_access& e) {
-      // ignore bad accesses
+    } catch (std::bad_variant_access& e) {  // NOLINT(bugprone-empty-catch)
+      // ignore bad accesses (variants of node pointers never become valueless)
     }
 
     delete node;
@@ -940,7 +954,7 @@ class Art
     // apply the changes to the tree
     stack.pop_back();
     if (stack.empty()) {
-      if (new_node == nullptr) return;  // keep a root node even if it is empty
+      if (!new_node) return;  // keep a root node even if it is empty
 
       // the root node has been shrinked
       root_ = new_node;
@@ -951,7 +965,7 @@ class Art
 
       // swap the old child for the new one
       UpdateChild(parent, parent_key, new_node);
-      if (new_node == nullptr) {
+      if (!new_node) {
         // the child node is empty, so it has been removed from the tree
         parent->AddDeletedCount(1);
         if (parent->CanShrink()) {
@@ -983,7 +997,7 @@ class Art
       const Payload payload)
   {
     auto [node, offset] = stack.back();
-    if (node == nullptr) {
+    if (!node) {
       // the current node has the same prefix
       // create new nodes and insert it to the current node
       const auto partial_key = key[offset++];
@@ -999,7 +1013,7 @@ class Art
 
       // the node has free space, so check a deleted record before insertion
       auto* container = SearchContainer(node, partial_key);
-      if (container == nullptr) {
+      if (!container) {
         // there is no the same key, so insert a new record
         InsertRecord(node, partial_key, new_node);
         return;
@@ -1068,7 +1082,7 @@ class Art
 
       // go down to the next level
       const auto* container = SearchContainer(node, key[offset]);
-      if (container == nullptr || !container->HasChild()) {
+      if (!container || !container->HasChild()) {
         stack.emplace_back(nullptr, offset);  // set a dummy pointer with offset
         break;
       }
@@ -1081,10 +1095,26 @@ class Art
   }
 
   /*##########################################################################*
+   * Static assertions
+   *##########################################################################*/
+
+  static_assert(  //
+      IsTriviallyCopyable<Key>(),
+      "A key type must be trivially copyable (i.e., copyable with std::memcpy).");
+
+  static_assert(  //
+      !IsVarLenData<Payload>() && std::is_trivially_copyable_v<Payload>,
+      "A payload type must have a fixed length and be trivially copyable.");
+
+  static_assert(  //
+      kMaxKeySize < (1UL << component::kLevelBitNum),
+      "The maximum key length must be less than the capacity of node levels.");
+
+  /*##########################################################################*
    * Internal member variables
    *##########################################################################*/
 
-  /// a root node.
+  /// @brief The root node of this tree.
   Node_t* root_{reinterpret_cast<Node_t*>(new Node4_t{})};
 };
 
