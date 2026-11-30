@@ -205,7 +205,7 @@ class NodeFixture : public testing::Test
 
     // get the child (second) node
     auto* node_4 = reinterpret_cast<Node4_t*>(node);
-    auto* container = node_4->SearchContainer(str_key[7]);  // NOLINT
+    auto* container = node_4->SearchContainer(str_key[7]);
     EXPECT_TRUE(container->HasChild());
 
     // check the second node's header
@@ -217,7 +217,7 @@ class NodeFixture : public testing::Test
 
     // check the embedded payload
     node_4 = reinterpret_cast<Node4_t*>(child);
-    container = node_4->SearchContainer(str_key[15]);  // NOLINT
+    container = node_4->SearchContainer(str_key[15]);
     EXPECT_TRUE(container->HasPayload());
     const auto& out_payload = container->GetPayload();
     EXPECT_EQ(out_payload, payload);

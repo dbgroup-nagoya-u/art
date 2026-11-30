@@ -21,13 +21,6 @@
 #include <cstddef>
 #include <cstdint>
 
-// our libraries
-#include <dbgroup/constants.hpp>
-#include <dbgroup/index/utility.hpp>
-
-// local sources
-#include "dbgroup/index/art/utility.hpp"
-
 namespace dbgroup::index::art::component
 {
 /*############################################################################*
@@ -46,6 +39,9 @@ enum ReturnCode {
 
 /// @brief The number of bits for representing node levels.
 constexpr size_t kLevelBitNum = 12;
+
+/// @brief The maximum length of compressed prefixes embedded in node headers.
+constexpr size_t kMaxPrefixLen = 7;
 
 /**
  * @brief The type of nodes.
@@ -82,7 +78,7 @@ struct CompressedKey {
   uint8_t length{0};
 
   /// an actual prefix data.
-  uint8_t key[7]{};  // NOLINT
+  uint8_t key[kMaxPrefixLen]{};
 };
 
 }  // namespace dbgroup::index::art::component

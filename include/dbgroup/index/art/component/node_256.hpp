@@ -22,7 +22,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <utility>
-#include <variant>
 
 // local sources
 #include "dbgroup/index/art/component/common.hpp"
@@ -364,7 +363,7 @@ class Node256
 
   [[nodiscard]]
   constexpr auto
-  begin() const  // NOLINT
+  begin() const  //
       -> Iterator
   {
     return Iterator{this, 0};
@@ -372,7 +371,7 @@ class Node256
 
   [[nodiscard]]
   constexpr auto
-  end() const  // NOLINT
+  end() const  //
       -> Iterator
   {
     return Iterator{this, k256};

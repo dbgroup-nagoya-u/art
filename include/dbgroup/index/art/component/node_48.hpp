@@ -374,7 +374,7 @@ class Node48
 
   [[nodiscard]]
   constexpr auto
-  begin() const  // NOLINT
+  begin() const  //
       -> Iterator
   {
     return Iterator{this, 0};
@@ -382,7 +382,7 @@ class Node48
 
   [[nodiscard]]
   constexpr auto
-  end() const  // NOLINT
+  end() const  //
       -> Iterator
   {
     return Iterator{this, k256};

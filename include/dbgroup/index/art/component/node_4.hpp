@@ -26,6 +26,9 @@
 #include <iterator>
 #include <utility>
 
+// our libraries
+#include <dbgroup/constants.hpp>
+
 // local sources
 #include "dbgroup/index/art/component/common.hpp"
 #include "dbgroup/index/art/component/node_header.hpp"
@@ -321,10 +324,8 @@ class alignas(kCacheLineSize) Node4
       const Payload payload)  //
       -> Node*
   {
-    constexpr size_t kMaxMatchLen = 7;
-
     // create the top node to be returned
-    auto match_len = (offset + kMaxMatchLen < key_len) ? kMaxMatchLen : key_len - offset - 1;
+    auto match_len = (offset + kMaxPrefixLen < key_len) ? kMaxPrefixLen : key_len - offset - 1;
     auto* top_node = new Node4{key, offset, match_len};
     offset += match_len;
 
@@ -332,7 +333,7 @@ class alignas(kCacheLineSize) Node4
     auto* node = top_node;
     while (offset + 1 < key_len) {
       const auto partial_key = key[offset++];
-      match_len = (offset + kMaxMatchLen < key_len) ? kMaxMatchLen : key_len - offset - 1;
+      match_len = (offset + kMaxPrefixLen < key_len) ? kMaxPrefixLen : key_len - offset - 1;
       auto* child = new Node4{key, offset, match_len};
       node->InsertRecord(partial_key, child);
       offset += match_len;
@@ -475,7 +476,7 @@ class alignas(kCacheLineSize) Node4
 
   [[nodiscard]]
   constexpr auto
-  begin() const  // NOLINT
+  begin() const  //
       -> Iterator
   {
     return Iterator{this, 0};
@@ -483,7 +484,7 @@ class alignas(kCacheLineSize) Node4
 
   [[nodiscard]]
   constexpr auto
-  end() const  // NOLINT
+  end() const  //
       -> Iterator
   {
     return Iterator{this, header_.GetRecordCount()};

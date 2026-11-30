@@ -16,6 +16,7 @@ cppcoreguidelines-*,
 -cppcoreguidelines-avoid-c-arrays,
 -cppcoreguidelines-avoid-do-while,
 -cppcoreguidelines-avoid-goto,
+-cppcoreguidelines-avoid-magic-numbers,
 -cppcoreguidelines-avoid-non-const-global-variables,
 -cppcoreguidelines-init-variables,
 -cppcoreguidelines-no-malloc,
@@ -52,6 +53,7 @@ readability-*,
 -readability-function-cognitive-complexity,
 -readability-identifier-length,
 -readability-implicit-bool-conversion,
+-readability-magic-numbers,
 -readability-redundant-member-init,
 performance-*,
 -performance-enum-size,
@@ -70,6 +72,8 @@ CheckOptions:
     value:           CamelCase
   - key:             readability-identifier-naming.FunctionCase
     value:           CamelCase
+  - key:             readability-identifier-naming.FunctionIgnoredRegexp
+    value:           '^(begin|end)$'
   - key:             readability-identifier-naming.MemberCase
     value:           lower_case
   - key:             readability-identifier-naming.PrivateMemberSuffix

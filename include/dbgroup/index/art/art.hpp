@@ -167,7 +167,6 @@ class Art
     }
 
     Iterator(Iterator&&) noexcept = default;
-    // NOLINTNEXTLINE(*-magic-numbers): false positive for copying key buffers
     auto operator=(Iterator&&) noexcept -> Iterator& = default;
 
     // forbid copying
@@ -499,8 +498,8 @@ class Art
         if (p_cmp > 0 || offset_ >= key_len) {
           // the prefix exceeds the begin key
           auto&& iter = GetBeginIterator(node);
-          GetRecordFrom(iter);                        // update key_ and container_
-          stack.emplace_back(node, std::move(iter));  // NOLINT
+          GetRecordFrom(iter);  // update key_ and container_
+          stack.emplace_back(node, std::move(iter));
           break;
         }
 
