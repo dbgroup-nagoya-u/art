@@ -89,21 +89,27 @@ class Art
    *##########################################################################*/
 
   /**
-   * @brief An internal class for the scan API.
+   * @brief A class for iterating through scan results.
    *
    */
   class Iterator
   {
-   public:
     /*########################################################################*
      * Type aliases
      *########################################################################*/
 
     using IterStack_t = std::vector<std::pair<Node_t*, Iter_v>>;
 
+   public:
     /*########################################################################*
      * Public constructors and assignment operators
      *########################################################################*/
+
+    /**
+     * @brief Construct an empty iterator.
+     *
+     */
+    constexpr Iterator() = default;
 
     /**
      * @brief Construct a new iterator object.
@@ -119,33 +125,38 @@ class Art
     {
       // check the end key for scanning
       if (end_key) {
-        const auto [e_key, e_len, e_closed] = *end_key;
+        const auto& [e_key, e_len, e_closed] = *end_key;
         std::memcpy(end_key_, ConvertToBinaryData(e_key), e_len);
-        end_key_len_ = e_len;
+        end_key_len_ = static_cast<int64_t>(e_len);
         end_is_closed_ = e_closed;
         has_end_key_ = true;
       }
 
-      // check the begin key for scanning
-      if (!begin_key) {
+      if (begin_key) {
+        // copy the search key to this instance
+        const auto& [key, key_len, closed] = *begin_key;
+        std::memcpy(key_, ConvertToBinaryData(key), key_len);
+        SearchTargetNode(root, static_cast<int64_t>(key_len), closed);
+      } else {
         // if the begin key is null, the iterator begins from a root node
         stack_.emplace_back(root, GetEmptyIterator(root));
         container_ = root->GetContainer();
         offset_ = -1;
-        return;
       }
 
-      // copy the search key to this instance
-      const auto [key, key_len, closed] = *begin_key;
-      std::memcpy(key_, ConvertToBinaryData(key), key_len);
-      SearchTargetNode(root, key_len, closed);
+      // the begin position may not have a live record
+      if (!stack_.empty() && !container_.HasPayload()) {  // NOLINT
+        ++(*this);
+      }
     }
 
-    Iterator(const Iterator&) = delete;
-    Iterator(Iterator&&) = delete;
+    Iterator(Iterator&&) noexcept = default;
+    // NOLINTNEXTLINE(*-magic-numbers): false positive for copying key buffers
+    auto operator=(Iterator&&) noexcept -> Iterator& = default;
 
+    // forbid copying
+    Iterator(const Iterator&) = delete;
     auto operator=(const Iterator&) -> Iterator& = delete;
-    auto operator=(Iterator&&) -> Iterator& = delete;
 
     /*########################################################################*
      * Public destructors
@@ -154,23 +165,25 @@ class Art
     ~Iterator() = default;
 
     /*########################################################################*
-     * Public operators
+     * Public operators for iterators
      *########################################################################*/
 
     /**
      * @retval true if this iterator indicates a live record.
      * @retval false otherwise.
      */
+    [[nodiscard]]
     explicit
-    operator bool()
+    operator bool() const noexcept
     {
-      return HasRecord();
+      return !stack_.empty();
     }
 
     /**
-     * @retval 1st: a partial key of a current position.
-     * @retval 2nd: a corresponding payload container.
+     * @retval 1st: A key indicated by the iterator.
+     * @retval 2nd: A payload indicated by the iterator.
      */
+    [[nodiscard]]
     auto
     operator*() const  //
         -> std::pair<Key, Payload>
@@ -179,11 +192,82 @@ class Art
     }
 
     /**
-     * @return A forwarded iterator.
+     * @brief Forward the iterator to the next live record.
+     *
      */
+    void
+    operator++()
+    {
+      do {
+        Forward();
+      } while (!stack_.empty() && !container_.HasPayload());  // NOLINT
+    }
+
+    /*########################################################################*
+     * Public APIs
+     *########################################################################*/
+
+    /**
+     * @return A key indicated by the iterator.
+     * @note For variable-length keys, this function returns the pointer to an
+     * internal buffer, which is invalidated by forwarding or destructing this
+     * iterator.
+     */
+    [[nodiscard]]
     auto
-    operator++()  //
-        -> Iterator&
+    GetKey() const  //
+        -> Key
+    {
+      return ConvertFromBinaryData<Key>(key_);
+    }
+
+    /**
+     * @return A payload indicated by the iterator.
+     */
+    [[nodiscard]]
+    auto
+    GetPayload() const  //
+        -> Payload
+    {
+      Payload payload{};
+      std::memcpy(&payload, &container_, sizeof(Payload));
+      return payload;
+    }
+
+    /**
+     * @return The length of a key indicated by the iterator.
+     */
+    [[nodiscard]]
+    constexpr auto
+    GetKeyLength() const noexcept  //
+        -> size_t
+    {
+      return static_cast<size_t>(offset_ + 1);
+    }
+
+    /**
+     * @return The length of a payload indicated by the iterator.
+     */
+    [[nodiscard]]
+    constexpr auto
+    GetPayloadLength() const noexcept  //
+        -> size_t
+    {
+      return sizeof(Payload);
+    }
+
+   private:
+    /*########################################################################*
+     * Internal utilities for forwarding
+     *########################################################################*/
+
+    /**
+     * @brief Forward this iterator to the next position.
+     *
+     * Note that the next position may not have a live record.
+     */
+    void
+    Forward()
     {
       auto&& [node, iter] = stack_.back();
       if (container_.HasChild()) {  // NOLINT
@@ -197,8 +281,8 @@ class Art
           // this path is on the rightmost of a scan range, so just go down
           stack_.front() = std::make_pair(child, GetEmptyIterator(child));
         }
-        // return a current (i.e., header) position because it may include a payload
-        return *this;
+        // stop at the header position because it may include a payload
+        return;
       }
 
       if (IterIsOnHeader(iter)) {
@@ -207,7 +291,7 @@ class Art
           const auto cmp = node->PrefixCmp(end_key_, end_key_len_);
           if (cmp > 0) {  // a current position exceeds the end key
             stack_.clear();
-            return *this;
+            return;
           }
           if (cmp < 0) {  // all the remaining child nodes are in the scan range
             has_end_key_ = false;
@@ -219,14 +303,14 @@ class Art
       }
 
       // forward the iterator
-      Forward(iter);
+      ForwardIter(iter);
       while (IterIsEnd(iter)) {
         // backtrack to the upper level
         stack_.pop_back();
-        if (stack_.empty()) return *this;  // scanning has finished
+        if (stack_.empty()) return;  // scanning has finished
         std::tie(node, iter) = stack_.back();
         offset_ = node->GetLevel();
-        Forward(iter);
+        ForwardIter(iter);
       }
 
       // update a current record and check the end condition
@@ -235,54 +319,8 @@ class Art
       if (CompareWithEndKey(offset_) > 0) {
         stack_.clear();  // a current position exceeds the end key
       }
-
-      return *this;
     }
 
-    /*########################################################################*
-     * Public utilities
-     *########################################################################*/
-
-    /**
-     * @retval true if this iterator indicates a live record.
-     * @retval false otherwise.
-     */
-    auto
-    HasRecord()  //
-        -> bool
-    {
-      while (!stack_.empty()) {
-        if (container_.HasPayload()) return true;  // NOLINT
-        ++(*this);
-      }
-      return false;
-    }
-
-    /**
-     * @return a key indicated by the iterator.
-     */
-    [[nodiscard]]
-    auto
-    GetKey() const  //
-        -> Key
-    {
-      return ConvertFromBinaryData<Key>(key_);
-    }
-
-    /**
-     * @return a payload indicated by the iterator.
-     */
-    [[nodiscard]]
-    auto
-    GetPayload() const  //
-        -> Payload
-    {
-      Payload payload{};
-      std::memcpy(&payload, &container_, sizeof(Payload));
-      return payload;
-    }
-
-   private:
     /*########################################################################*
      * Internal wrappers for iterators
      *########################################################################*/
@@ -340,7 +378,7 @@ class Art
      * @param iter the internal iterator of a current position.
      */
     static void
-    Forward(  //
+    ForwardIter(  //
         Iter_v& iter)
     {
       std::visit([](auto&& it) { ++it; }, iter);
