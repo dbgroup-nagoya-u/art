@@ -31,6 +31,7 @@
 #include <vector>
 
 // our libraries
+#include <dbgroup/index/fix_len_wrapper.hpp>
 #include <dbgroup/index/utility.hpp>
 
 // local sources
@@ -49,7 +50,7 @@ namespace dbgroup::index::art
  * @brief A class for representing adaptive radix trees (ARTs).
  *
  * This class provides the standard APIs, which output payloads via
- * `PayloadBuf`.
+ * `PayloadBuf`. See `ArtFixLen` for APIs returning `std::optional`.
  *
  * @tparam Key A class of stored keys.
  * @tparam Payload A class of stored payloads.
@@ -1338,6 +1339,31 @@ class Art
 
   /// @brief The root node of this tree.
   Node_t* root_{reinterpret_cast<Node_t*>(new Node4_t{})};
+};
+
+/**
+ * @brief ARTs with APIs returning `std::optional`.
+ *
+ * @tparam Key A class of stored keys.
+ * @tparam Payload A class of stored payloads.
+ * @note This class is defined by inheritance instead of an alias template so
+ * that it can receive pack expansions as its template arguments.
+ */
+template <class Key, class Payload>
+class ArtFixLen : public FixLenWrapper<Art<Key, Payload>>
+{
+  /*##########################################################################*
+   * Type aliases
+   *##########################################################################*/
+
+  using Wrapper = FixLenWrapper<Art<Key, Payload>>;
+
+ public:
+  /*##########################################################################*
+   * Public constructors and assignment operators
+   *##########################################################################*/
+
+  using Wrapper::Wrapper;
 };
 
 }  // namespace dbgroup::index::art

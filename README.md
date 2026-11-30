@@ -77,6 +77,7 @@ target_link_libraries(
 We provide the same read/write APIs for the implemented indexes. See [here](https://github.com/dbgroup-nagoya-u/index-benchmark/wiki/Common-APIs-for-Index-Implementations) for common APIs and usage examples.
 
 - `::dbgroup::index::art::Art` provides the standard APIs, which output payloads via `PayloadBuf`.
+- `::dbgroup::index::art::ArtFixLen` provides the APIs returning `std::optional`.
 
 Note that this implementation is not thread-safe. Pointer keys (e.g., `char *`) are treated as variable-length binary keys, and payloads must have fixed lengths of eight bytes.
 
