@@ -14,13 +14,16 @@
  * limitations under the License.
  */
 
-#ifndef ART_COMPONENT_PAYLOAD_CONTAINER_HPP
-#define ART_COMPONENT_PAYLOAD_CONTAINER_HPP
+#ifndef ART_DBGROUP_INDEX_ART_COMPONENT_PAYLOAD_CONTAINER_HPP_
+#define ART_DBGROUP_INDEX_ART_COMPONENT_PAYLOAD_CONTAINER_HPP_
 
+// C++ standard libraries
+#include <cassert>
+#include <cstdint>
 #include <optional>
 
 // local sources
-#include "common.hpp"
+#include "dbgroup/index/art/component/common.hpp"
 
 namespace dbgroup::index::art::component
 {
@@ -36,45 +39,57 @@ class NodeHeader;
  */
 template <class Payload>
 union PayloadContainer {
-  /*####################################################################################
+  /*##########################################################################*
    * Type aliases
-   *##################################################################################*/
+   *##########################################################################*/
 
   using Node = NodeHeader<Payload>;
 
-  /*####################################################################################
+  /*##########################################################################*
    * Public constructors
-   *##################################################################################*/
+   *##########################################################################*/
 
   /**
    * @brief Create an empty container.
    *
    */
-  constexpr PayloadContainer() : node_pointer_{nullptr} {}
+  constexpr PayloadContainer()
+      : node_pointer_{nullptr}
+  {
+  }
 
   /**
    * @brief Create a container with a node pointer.
    *
    * @param node a node pointer to be embedded.
    */
-  constexpr explicit PayloadContainer(void *node) : node_pointer_{node} {}
+  constexpr explicit PayloadContainer(  //
+      void* node)
+      : node_pointer_{node}
+  {
+  }
 
   /**
    * @brief Create a container with a payload.
    *
    * @param payload a payload to be embedded.
    */
-  constexpr explicit PayloadContainer(const Payload payload) : payload_{payload} {}
+  constexpr explicit PayloadContainer(  //
+      const Payload payload)
+      : payload_{payload}
+  {
+  }
 
-  /*####################################################################################
+  /*##########################################################################*
    * Public getters
-   *##################################################################################*/
+   *##########################################################################*/
 
   /**
    * @retval true if this object does not have any values.
    * @retval false otherwise.
    */
-  [[nodiscard]] constexpr auto
+  [[nodiscard]]
+  constexpr auto
   IsEmpty() const  //
       -> bool
   {
@@ -85,7 +100,8 @@ union PayloadContainer {
    * @retval true if this object contains a node pointer.
    * @retval false otherwise.
    */
-  [[nodiscard]] constexpr auto
+  [[nodiscard]]
+  constexpr auto
   HasChild() const  //
       -> bool
   {
@@ -96,7 +112,8 @@ union PayloadContainer {
    * @retval true if this object contains a payload.
    * @retval false otherwise.
    */
-  [[nodiscard]] constexpr auto
+  [[nodiscard]]
+  constexpr auto
   HasPayload() const  //
       -> bool
   {
@@ -106,9 +123,10 @@ union PayloadContainer {
   /**
    * @return the pointer of a certain node in this object.
    */
-  [[nodiscard]] constexpr auto
+  [[nodiscard]]
+  constexpr auto
   GetChild() const  //
-      -> Node *
+      -> Node*
   {
     return node_pointer_.GetChild();
   }
@@ -117,7 +135,8 @@ union PayloadContainer {
    * @retval an embedded payload if this object contains it.
    * @retval std::nullopt otherwise.
    */
-  [[nodiscard]] constexpr auto
+  [[nodiscard]]
+  constexpr auto
   GetPayload() const  //
       -> std::optional<Payload>
   {
@@ -125,9 +144,9 @@ union PayloadContainer {
     return std::nullopt;
   }
 
-  /*####################################################################################
+  /*##########################################################################*
    * Public setters
-   *##################################################################################*/
+   *##########################################################################*/
 
   /**
    * @brief Set a given payload.
@@ -135,7 +154,8 @@ union PayloadContainer {
    * @param payload a payload to be embedded.
    */
   constexpr void
-  SetPayload(const Payload payload)
+  SetPayload(  //
+      const Payload payload)
   {
     payload_ = payload;
   }
@@ -148,7 +168,8 @@ union PayloadContainer {
    * @retval kKeyExist otherwise.
    */
   constexpr auto
-  SetPayloadIfEmpty(const Payload payload)  //
+  SetPayloadIfEmpty(          //
+      const Payload payload)  //
       -> ReturnCode
   {
     if (node_pointer_.HasPayload()) return kKeyExist;
@@ -164,7 +185,8 @@ union PayloadContainer {
    * @retval kKeyNotExist otherwise.
    */
   constexpr auto
-  UpdatePayloadIfExist(const Payload payload)  //
+  UpdatePayloadIfExist(       //
+      const Payload payload)  //
       -> ReturnCode
   {
     if (!node_pointer_.HasPayload()) return kKeyNotExist;
@@ -173,9 +195,9 @@ union PayloadContainer {
   }
 
  private:
-  /*####################################################################################
+  /*##########################################################################*
    * Internal classes
-   *##################################################################################*/
+   *##########################################################################*/
 
   /**
    * @brief A class to represent pointers of nodes with flags.
@@ -184,41 +206,43 @@ union PayloadContainer {
   class NodePointer
   {
    public:
-    /*##################################################################################
+    /*########################################################################*
      * Public constructors and assignment operators
-     *################################################################################*/
+     *########################################################################*/
 
     /**
      * @brief Create a new node pointer object with a pointer flag.
      *
      * @param ptr a node pointer to be retained.
      */
-    explicit constexpr NodePointer(const void *ptr)
-        : pointer_{reinterpret_cast<uint64_t>(ptr)}, is_node_pointer_{1}
+    explicit constexpr NodePointer(  //
+        const void* ptr)
+        : pointer_{reinterpret_cast<uint64_t>(ptr)}
     {
     }
 
-    constexpr NodePointer(const NodePointer &) = default;
-    constexpr NodePointer(NodePointer &&) noexcept = default;
+    constexpr NodePointer(const NodePointer&) = default;
+    constexpr NodePointer(NodePointer&&) noexcept = default;
 
-    constexpr auto operator=(const NodePointer &) -> NodePointer & = default;
-    constexpr auto operator=(NodePointer &&) noexcept -> NodePointer & = default;
+    constexpr auto operator=(const NodePointer&) -> NodePointer& = default;
+    constexpr auto operator=(NodePointer&&) noexcept -> NodePointer& = default;
 
-    /*##################################################################################
+    /*########################################################################*
      * Public destructors
-     *################################################################################*/
+     *########################################################################*/
 
     ~NodePointer() = default;
 
-    /*##################################################################################
+    /*########################################################################*
      * Public getters
-     *################################################################################*/
+     *########################################################################*/
 
     /**
      * @retval true if this object does not have any values.
      * @retval false otherwise.
      */
-    [[nodiscard]] constexpr auto
+    [[nodiscard]]
+    constexpr auto
     IsEmpty() const  //
         -> bool
     {
@@ -229,7 +253,8 @@ union PayloadContainer {
      * @retval true if this object contains a node pointer.
      * @retval false otherwise.
      */
-    [[nodiscard]] constexpr auto
+    [[nodiscard]]
+    constexpr auto
     HasChild() const  //
         -> bool
     {
@@ -240,7 +265,8 @@ union PayloadContainer {
      * @retval true if this object contains a payload.
      * @retval false otherwise.
      */
-    [[nodiscard]] constexpr auto
+    [[nodiscard]]
+    constexpr auto
     HasPayload() const  //
         -> bool
     {
@@ -250,35 +276,36 @@ union PayloadContainer {
     /**
      * @return the pointer of a certain node in this object.
      */
-    [[nodiscard]] constexpr auto
+    [[nodiscard]]
+    constexpr auto
     GetChild() const  //
-        -> Node *
+        -> Node*
     {
-      return reinterpret_cast<Node *>(pointer_);
+      return reinterpret_cast<Node*>(pointer_);
     }
 
    private:
-    /*##################################################################################
+    /*########################################################################*
      * Internal member variables
-     *################################################################################*/
+     *########################################################################*/
 
     /// an actual node address if exist.
     uint64_t pointer_ : 63;
 
     /// a flag for indicating node pointers.
-    uint64_t is_node_pointer_ : 1;
+    uint64_t is_node_pointer_ : 1 {1};
   };
 
-  /*####################################################################################
+  /*##########################################################################*
    * Static assertions
-   *##################################################################################*/
+   *##########################################################################*/
 
   /// payloads and node pointers must be represented by the same size (i.e., 8bytes).
   static_assert(sizeof(Payload) == sizeof(NodePointer));
 
-  /*####################################################################################
+  /*##########################################################################*
    * Internal union types
-   *##################################################################################*/
+   *##########################################################################*/
 
   /// a node pointer with a flag for distinguishing a contained value.
   NodePointer node_pointer_;
@@ -289,4 +316,4 @@ union PayloadContainer {
 
 }  // namespace dbgroup::index::art::component
 
-#endif  // ART_COMPONENT_PAYLOAD_CONTAINER_HPP
+#endif  // ART_DBGROUP_INDEX_ART_COMPONENT_PAYLOAD_CONTAINER_HPP_

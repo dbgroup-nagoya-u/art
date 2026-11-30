@@ -14,15 +14,22 @@
  * limitations under the License.
  */
 
-#ifndef ART_COMPONENT_NODE_4_HPP
-#define ART_COMPONENT_NODE_4_HPP
+#ifndef ART_DBGROUP_INDEX_ART_COMPONENT_NODE_4_HPP_
+#define ART_DBGROUP_INDEX_ART_COMPONENT_NODE_4_HPP_
 
+// C++ standard libraries
 #include <algorithm>
+#include <array>
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <iterator>
+#include <utility>
 
 // local sources
-#include "common.hpp"
-#include "node_header.hpp"
-#include "payload_container.hpp"
+#include "dbgroup/index/art/component/common.hpp"
+#include "dbgroup/index/art/component/node_header.hpp"
+#include "dbgroup/index/art/component/payload_container.hpp"
 
 namespace dbgroup::index::art::component
 {
@@ -40,18 +47,18 @@ template <class Payload>
 class alignas(kCacheLineSize) Node4
 {
  public:
-  /*####################################################################################
+  /*##########################################################################*
    * Type aliases
-   *##################################################################################*/
+   *##########################################################################*/
 
   using Container = PayloadContainer<Payload>;
   using Node = NodeHeader<Payload>;
   using Node16_t = Node16<Payload>;
   using Header = Node;
 
-  /*####################################################################################
+  /*##########################################################################*
    * Public internal classes
-   *##################################################################################*/
+   *##########################################################################*/
 
   /**
    * @brief An internal class for range-based loops.
@@ -60,17 +67,20 @@ class alignas(kCacheLineSize) Node4
   class Iterator
   {
    public:
-    /*##################################################################################
+    /*########################################################################*
      * Public constructors and assignment operators
-     *################################################################################*/
+     *########################################################################*/
 
     /**
      * @brief Create an empty (indicating a header position) iterator.
      *
      * @param node a node to be scanned.
      */
-    explicit constexpr Iterator(const Node4 *node)
-        : node_{node}, pos_{-1}, end_pos_{static_cast<int64_t>(node_->header_.GetRecordCount())}
+    explicit constexpr Iterator(  //
+        const Node4* node)
+        : node_{node}
+        , pos_{-1}
+        , end_pos_{static_cast<int64_t>(node_->header_.GetRecordCount())}
     {
       ConstructSortedIndexes();
     }
@@ -82,11 +92,11 @@ class alignas(kCacheLineSize) Node4
      * @param pos an initial position of this iterator.
      */
     constexpr Iterator(  //
-        const Node4 *node,
+        const Node4* node,
         const size_t pos)
-        : node_{node},
-          pos_{static_cast<int64_t>(pos)},
-          end_pos_{static_cast<int64_t>(node_->header_.GetRecordCount())}
+        : node_{node}
+        , pos_{static_cast<int64_t>(pos)}
+        , end_pos_{static_cast<int64_t>(node_->header_.GetRecordCount())}
     {
       ConstructSortedIndexes();
       while (pos_ < end_pos_ && node_->containers_[indexes_[pos_].second].IsEmpty()) {
@@ -103,10 +113,11 @@ class alignas(kCacheLineSize) Node4
      * @param closed a flag for indicating a closed-interval.
      */
     constexpr Iterator(  //
-        const Node4 *node,
+        const Node4* node,
         const uint8_t partial_key,
         const bool closed)
-        : node_{node}, end_pos_{static_cast<int64_t>(node_->header_.GetRecordCount())}
+        : node_{node}
+        , end_pos_{static_cast<int64_t>(node_->header_.GetRecordCount())}
     {
       ConstructSortedIndexes();
       while (pos_ < end_pos_) {
@@ -120,21 +131,21 @@ class alignas(kCacheLineSize) Node4
       }
     }
 
-    Iterator(const Iterator &) = default;
-    Iterator(Iterator &&) noexcept = default;
+    Iterator(const Iterator&) = default;
+    Iterator(Iterator&&) noexcept = default;
 
-    auto operator=(const Iterator &) -> Iterator & = default;
-    auto operator=(Iterator &&) noexcept -> Iterator & = default;
+    auto operator=(const Iterator&) -> Iterator& = default;
+    auto operator=(Iterator&&) noexcept -> Iterator& = default;
 
-    /*##################################################################################
+    /*########################################################################*
      * Public destructors
-     *################################################################################*/
+     *########################################################################*/
 
     ~Iterator() = default;
 
-    /*##################################################################################
+    /*########################################################################*
      * Public operators
-     *################################################################################*/
+     *########################################################################*/
 
     /**
      * @param iter an iterator to be compared.
@@ -142,7 +153,7 @@ class alignas(kCacheLineSize) Node4
      * @retval false otherwise.
      */
     constexpr auto
-    operator!=(const Iterator &iter) const  //
+    operator!=(const Iterator& iter) const  //
         -> bool
     {
       return node_ != iter.node_ || pos_ != iter.pos_;
@@ -153,9 +164,9 @@ class alignas(kCacheLineSize) Node4
      */
     constexpr auto
     operator++()  //
-        -> Iterator &
+        -> Iterator&
     {
-      while (++pos_ < end_pos_ && node_->containers_[indexes_[pos_].second].IsEmpty()) {
+      for (++pos_; pos_ < end_pos_ && node_->containers_[indexes_[pos_].second].IsEmpty(); ++pos_) {
         // forward until the next key
       }
       return *this;
@@ -173,15 +184,16 @@ class alignas(kCacheLineSize) Node4
       return {key, node_->containers_[idx]};
     }
 
-    /*##################################################################################
+    /*########################################################################*
      * Public utilities
-     *################################################################################*/
+     *########################################################################*/
 
     /**
      * @retval true if this iterator does not indicate any position.
      * @retval false otherwise.
      */
-    [[nodiscard]] constexpr auto
+    [[nodiscard]]
+    constexpr auto
     IsEmpty() const  //
         -> bool
     {
@@ -192,7 +204,8 @@ class alignas(kCacheLineSize) Node4
      * @retval true if this iterator reaches the end position of a corresponding node.
      * @retval false otherwise.
      */
-    [[nodiscard]] constexpr auto
+    [[nodiscard]]
+    constexpr auto
     IsEnd() const  //
         -> bool
     {
@@ -200,9 +213,9 @@ class alignas(kCacheLineSize) Node4
     }
 
    private:
-    /*##################################################################################
+    /*########################################################################*
      * Internal utilities
-     *################################################################################*/
+     *########################################################################*/
 
     /**
      * @brief Sort an index array for sequential access.
@@ -217,12 +230,12 @@ class alignas(kCacheLineSize) Node4
       std::sort(indexes_.begin(), std::next(indexes_.begin(), end_pos_));
     }
 
-    /*##################################################################################
+    /*########################################################################*
      * Internal member variables
-     *################################################################################*/
+     *########################################################################*/
 
     /// a node to be scanned.
-    const Node4 *node_{nullptr};
+    const Node4* node_{nullptr};
 
     /// a current position.
     int64_t pos_{0};
@@ -234,9 +247,9 @@ class alignas(kCacheLineSize) Node4
     std::array<std::pair<uint8_t, uint8_t>, k4> indexes_{};
   };
 
-  /*####################################################################################
+  /*##########################################################################*
    * Public constructors and assignment operators
-   *##################################################################################*/
+   *##########################################################################*/
 
   /**
    * @brief Create a new node with a capacity of 4.
@@ -252,7 +265,7 @@ class alignas(kCacheLineSize) Node4
    * @param match_len the length of a key prefix.
    */
   Node4(  //
-      const uint8_t *key,
+      const uint8_t* key,
       const size_t offset,
       const size_t match_len)
       : header_{key, offset, match_len}
@@ -266,29 +279,30 @@ class alignas(kCacheLineSize) Node4
    * @param orig_node an original node with 4 records.
    */
   template <class Node16>
-  explicit constexpr Node4(const Node16 *orig_node)
-      : header_{kNode4, reinterpret_cast<const Header *>(orig_node)}
+  explicit constexpr Node4(  //
+      const Node16* orig_node)
+      : header_{kNode4, reinterpret_cast<const Header*>(orig_node)}
   {
     for (auto [key, payload] : *orig_node) {
       InsertRecord(key, payload);
     }
   }
 
-  Node4(const Node4 &) = delete;
-  Node4(Node4 &&) = delete;
+  Node4(const Node4&) = delete;
+  Node4(Node4&&) = delete;
 
-  auto operator=(const Node4 &) -> Node4 & = delete;
-  auto operator=(Node4 &&) -> Node4 & = delete;
+  auto operator=(const Node4&) -> Node4& = delete;
+  auto operator=(Node4&&) -> Node4& = delete;
 
-  /*####################################################################################
+  /*##########################################################################*
    * Public destructors
-   *##################################################################################*/
+   *##########################################################################*/
 
   ~Node4() = default;
 
-  /*####################################################################################
+  /*##########################################################################*
    * Public builders
-   *##################################################################################*/
+   *##########################################################################*/
 
   /**
    * @brief Create new nodes with key prefixes.
@@ -301,25 +315,25 @@ class alignas(kCacheLineSize) Node4
    */
   static auto
   CreateNodes(  //
-      const uint8_t *key,
+      const uint8_t* key,
       const size_t key_len,
       size_t offset,
       const Payload payload)  //
-      -> Node *
+      -> Node*
   {
     constexpr size_t kMaxMatchLen = 7;
 
     // create the top node to be returned
     auto match_len = (offset + kMaxMatchLen < key_len) ? kMaxMatchLen : key_len - offset - 1;
-    auto *top_node = new Node4{key, offset, match_len};
+    auto* top_node = new Node4{key, offset, match_len};
     offset += match_len;
 
     // create inner nodes with a compressed-prefix key
-    auto *node = top_node;
+    auto* node = top_node;
     while (offset + 1 < key_len) {
       const auto partial_key = key[offset++];
       match_len = (offset + kMaxMatchLen < key_len) ? kMaxMatchLen : key_len - offset - 1;
-      auto *child = new Node4{key, offset, match_len};
+      auto* child = new Node4{key, offset, match_len};
       node->InsertRecord(partial_key, child);
       offset += match_len;
       node = child;
@@ -327,7 +341,7 @@ class alignas(kCacheLineSize) Node4
 
     // embed a payload into the bottom node
     node->InsertRecord(key[offset], payload);
-    return reinterpret_cast<Node *>(top_node);
+    return reinterpret_cast<Node*>(top_node);
   }
 
   /**
@@ -337,9 +351,9 @@ class alignas(kCacheLineSize) Node4
    */
   auto
   Expand()  //
-      -> Node *
+      -> Node*
   {
-    return reinterpret_cast<Node *>(new Node16_t{this});
+    return reinterpret_cast<Node*>(new Node16_t{this});
   }
 
   /**
@@ -349,14 +363,14 @@ class alignas(kCacheLineSize) Node4
    */
   auto
   Shrink()  //
-      -> Node *
+      -> Node*
   {
     return nullptr;
   }
 
-  /*####################################################################################
+  /*##########################################################################*
    * Public utilities
-   *##################################################################################*/
+   *##########################################################################*/
 
   /**
    * @brief Search records by using a given key.
@@ -366,11 +380,12 @@ class alignas(kCacheLineSize) Node4
    * @retval nullptr otherwise.
    */
   auto
-  SearchContainer(const uint8_t partial_key)  //
-      -> Container *
+  SearchContainer(                //
+      const uint8_t partial_key)  //
+      -> Container*
   {
     // perform sequential search
-    Container *container = nullptr;
+    Container* container = nullptr;
     const auto rec_count = header_.GetRecordCount();
     for (size_t i = 0; i < rec_count; ++i) {
       if (keys_[i] == partial_key) {
@@ -412,7 +427,7 @@ class alignas(kCacheLineSize) Node4
   void
   UpdateChild(  //
       const uint8_t key,
-      Node *child)
+      Node* child)
   {
     const auto rec_count = header_.GetRecordCount();
     for (size_t i = 0; i < rec_count; ++i) {
@@ -433,10 +448,12 @@ class alignas(kCacheLineSize) Node4
    * @param closed a flag for indicating closed-interval.
    * @return an iterator that indicates the position of a search key.
    */
-  [[nodiscard]] constexpr auto
+  [[nodiscard]]
+  constexpr auto
   GetIterator(  //
       const uint8_t partial_key,
-      const bool closed) const -> Iterator
+      const bool closed) const  //
+      -> Iterator
   {
     return Iterator{this, partial_key, closed};
   }
@@ -444,24 +461,28 @@ class alignas(kCacheLineSize) Node4
   /**
    * @return an iterator that indicates a header of the node.
    */
-  [[nodiscard]] constexpr auto
-  GetEmptyIterator() const -> Iterator
+  [[nodiscard]]
+  constexpr auto
+  GetEmptyIterator() const  //
+      -> Iterator
   {
     return Iterator{this};
   }
 
-  /*####################################################################################
+  /*##########################################################################*
    * Public iterator utilities for range-based loops
-   *##################################################################################*/
+   *##########################################################################*/
 
-  [[nodiscard]] constexpr auto
+  [[nodiscard]]
+  constexpr auto
   begin() const  // NOLINT
       -> Iterator
   {
     return Iterator{this, 0};
   }
 
-  [[nodiscard]] constexpr auto
+  [[nodiscard]]
+  constexpr auto
   end() const  // NOLINT
       -> Iterator
   {
@@ -469,9 +490,9 @@ class alignas(kCacheLineSize) Node4
   }
 
  private:
-  /*####################################################################################
+  /*##########################################################################*
    * Internal member variables
-   *##################################################################################*/
+   *##########################################################################*/
 
   /// a node header.
   Header header_{};
@@ -485,4 +506,4 @@ class alignas(kCacheLineSize) Node4
 
 }  // namespace dbgroup::index::art::component
 
-#endif  // ART_COMPONENT_NODE_4_HPP
+#endif  // ART_DBGROUP_INDEX_ART_COMPONENT_NODE_4_HPP_

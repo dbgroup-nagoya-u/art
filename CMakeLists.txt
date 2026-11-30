@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION "3.10")
+cmake_minimum_required(VERSION "3.11")
 
 # decline in-source build
 if("${CMAKE_SOURCE_DIR}" STREQUAL "${CMAKE_BINARY_DIR}")
@@ -13,53 +13,70 @@ project(
   LANGUAGES "CXX"
 )
 
-# define source directories
-set(ART_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+if(NOT TARGET dbgroup::${PROJECT_NAME})
+  # enable features
+  include(FetchContent)
 
-#--------------------------------------------------------------------------------------#
-# ART's configurations
-#--------------------------------------------------------------------------------------#
+  #----------------------------------------------------------------------------#
+  # Build parameters
+  #----------------------------------------------------------------------------#
 
-# check this machine can use SSE2 instructions
-cmake_host_system_information(RESULT ART_HAS_SSE2 QUERY HAS_SSE2)
-
-option(ART_USE_SIMD_IF_POSSIBLE "Use SSE2 instructions if possible." ON)
-set(ART_MAX_VARLEN_DATA_SIZE "128" CACHE STRING "The expected maximum size of a variable-length data.")
-
-#--------------------------------------------------------------------------------------#
-# Configure garbage collector
-#--------------------------------------------------------------------------------------#
-# add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/external/memory-manager")
-
-#--------------------------------------------------------------------------------------#
-# Build targets
-#--------------------------------------------------------------------------------------#
-
-if(NOT TARGET art::art)
-  add_library(art INTERFACE)
-  target_compile_features(art INTERFACE
-    "cxx_std_17"
+  option(
+    ART_USE_SIMD_IF_POSSIBLE
+    "Use SSE2 instructions if possible."
+    ON
   )
-  target_compile_definitions(art INTERFACE
-    ART_MAX_VARLEN_DATA_SIZE=${ART_MAX_VARLEN_DATA_SIZE}
-    $<$<AND:$<BOOL:${ART_USE_SIMD_IF_POSSIBLE}>,${ART_HAS_SSE2}>:ART_USE_SSE2>
-  )
-  target_include_directories(art INTERFACE
-    "${ART_SOURCE_DIR}/include"
-  )
-  # target_link_libraries(art INTERFACE
-  #   memory_manager::memory_manager
-  # )
-endif()
 
-#--------------------------------------------------------------------------------------#
-# Build unit tests if required
-#--------------------------------------------------------------------------------------#
+  set(
+    ART_MAX_VARLEN_KEY_SIZE
+    "128" CACHE STRING
+    "The expected maximum size of a variable-length key."
+  )
 
-option(ART_BUILD_TESTS, "Building unit tests for this library if ON." OFF)
-if(${ART_BUILD_TESTS})
-  # enable CTest
-  enable_testing()
-  # include unit tests
-  add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/test")
+  #----------------------------------------------------------------------------#
+  # Configurations
+  #----------------------------------------------------------------------------#
+
+  # check this machine can use SSE2 instructions
+  cmake_host_system_information(RESULT ART_HAS_SSE2 QUERY HAS_SSE2)
+
+  # use our C++ utilities
+  FetchContent_Declare(
+    cpp-utility
+    GIT_REPOSITORY "https://github.com/dbgroup-nagoya-u/cpp-utility"
+    GIT_TAG "6988e6ffd8069dc3ab9c2fd1e917646aefe2e454" # v0.21.1
+  )
+  FetchContent_MakeAvailable(cpp-utility)
+
+  #----------------------------------------------------------------------------#
+  # Build targets
+  #----------------------------------------------------------------------------#
+
+  add_library(${PROJECT_NAME} INTERFACE)
+  add_library(dbgroup::${PROJECT_NAME} ALIAS ${PROJECT_NAME})
+  target_compile_features(${PROJECT_NAME} INTERFACE
+    "cxx_std_20"
+  )
+  target_compile_definitions(${PROJECT_NAME} INTERFACE
+    ART_MAX_VARLEN_KEY_SIZE=${ART_MAX_VARLEN_KEY_SIZE}
+    $<$<AND:$<BOOL:${ART_USE_SIMD_IF_POSSIBLE}>,$<BOOL:${ART_HAS_SSE2}>>:ART_USE_SSE2>
+  )
+  target_include_directories(${PROJECT_NAME} INTERFACE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+  )
+  target_link_libraries(${PROJECT_NAME} INTERFACE
+    dbgroup::cpp_utility
+  )
+
+  #----------------------------------------------------------------------------#
+  # Build unit tests if required
+  #----------------------------------------------------------------------------#
+
+  option(ART_BUILD_TESTS "Building unit tests for this library if ON." OFF)
+  if(${ART_BUILD_TESTS})
+    # enable CTest
+    enable_testing()
+    # include unit tests
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/test")
+  endif()
 endif()

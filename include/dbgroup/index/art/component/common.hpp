@@ -14,17 +14,28 @@
  * limitations under the License.
  */
 
-#ifndef ART_COMPONENT_COMMON_HPP
-#define ART_COMPONENT_COMMON_HPP
+#ifndef ART_DBGROUP_INDEX_ART_COMPONENT_COMMON_HPP_
+#define ART_DBGROUP_INDEX_ART_COMPONENT_COMMON_HPP_
+
+// C++ standard libraries
+#include <cstddef>
+#include <cstdint>
+
+// our libraries
+#include <dbgroup/constants.hpp>
+#include <dbgroup/index/utility.hpp>
 
 // local sources
-#include "art/utility.hpp"
+#include "dbgroup/index/art/utility.hpp"
 
 namespace dbgroup::index::art::component
 {
-/*######################################################################################
+/*############################################################################*
  * Global enum and constants
- *####################################################################################*/
+ *############################################################################*/
+
+/// @brief The number of bits for representing node levels.
+constexpr size_t kLevelBitNum = 12;
 
 /**
  * @brief The type of nodes.
@@ -48,9 +59,9 @@ enum BorderConstants : size_t {
   k256 = 256,
 };
 
-/*######################################################################################
+/*############################################################################*
  * Global classes
- *####################################################################################*/
+ *############################################################################*/
 
 /**
  * @brief A struct for representing embedded prefixes.
@@ -66,4 +77,4 @@ struct CompressedKey {
 
 }  // namespace dbgroup::index::art::component
 
-#endif  // ART_COMPONENT_COMMON_HPP
+#endif  // ART_DBGROUP_INDEX_ART_COMPONENT_COMMON_HPP_

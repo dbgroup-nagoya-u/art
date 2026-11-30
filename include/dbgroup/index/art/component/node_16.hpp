@@ -14,19 +14,28 @@
  * limitations under the License.
  */
 
-#ifndef ART_COMPONENT_NODE_16_HPP
-#define ART_COMPONENT_NODE_16_HPP
+#ifndef ART_DBGROUP_INDEX_ART_COMPONENT_NODE_16_HPP_
+#define ART_DBGROUP_INDEX_ART_COMPONENT_NODE_16_HPP_
 
+// C++ standard libraries
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <iterator>
+#include <utility>
+
+// external libraries
 #ifdef ART_USE_SSE2
 #include <emmintrin.h>
 #endif
 
-#include <algorithm>
-
 // local sources
-#include "common.hpp"
-#include "node_header.hpp"
-#include "payload_container.hpp"
+#include "dbgroup/index/art/component/common.hpp"
+#include "dbgroup/index/art/component/node_header.hpp"
+#include "dbgroup/index/art/component/payload_container.hpp"
 
 namespace dbgroup::index::art::component
 {
@@ -47,9 +56,9 @@ template <class Payload>
 class Node16
 {
  public:
-  /*####################################################################################
+  /*##########################################################################*
    * Type aliases
-   *##################################################################################*/
+   *##########################################################################*/
 
   using Container = PayloadContainer<Payload>;
   using Node = NodeHeader<Payload>;
@@ -57,9 +66,9 @@ class Node16
   using Node48_t = Node48<Payload>;
   using Header = Node;
 
-  /*####################################################################################
+  /*##########################################################################*
    * Public internal classes
-   *##################################################################################*/
+   *##########################################################################*/
 
   /**
    * @brief An internal class for range-based loops.
@@ -68,17 +77,20 @@ class Node16
   class Iterator
   {
    public:
-    /*##################################################################################
+    /*########################################################################*
      * Public constructors and assignment operators
-     *################################################################################*/
+     *########################################################################*/
 
     /**
      * @brief Create an empty (indicating a header position) iterator.
      *
      * @param node a node to be scanned.
      */
-    explicit constexpr Iterator(const Node16 *node)
-        : node_{node}, pos_{-1}, end_pos_{static_cast<int64_t>(node_->header_.GetRecordCount())}
+    explicit constexpr Iterator(  //
+        const Node16* node)
+        : node_{node}
+        , pos_{-1}
+        , end_pos_{static_cast<int64_t>(node_->header_.GetRecordCount())}
     {
       ConstructSortedIndexes();
     }
@@ -90,11 +102,11 @@ class Node16
      * @param pos an initial position of this iterator.
      */
     constexpr Iterator(  //
-        const Node16 *node,
+        const Node16* node,
         const size_t pos)
-        : node_{node},
-          pos_{static_cast<int64_t>(pos)},
-          end_pos_{static_cast<int64_t>(node_->header_.GetRecordCount())}
+        : node_{node}
+        , pos_{static_cast<int64_t>(pos)}
+        , end_pos_{static_cast<int64_t>(node_->header_.GetRecordCount())}
     {
       ConstructSortedIndexes();
       while (pos_ < end_pos_ && node_->containers_[indexes_[pos_].second].IsEmpty()) {
@@ -111,10 +123,11 @@ class Node16
      * @param closed a flag for indicating a closed-interval.
      */
     constexpr Iterator(  //
-        const Node16 *node,
+        const Node16* node,
         const uint8_t partial_key,
         const bool closed)
-        : node_{node}, end_pos_{static_cast<int64_t>(node_->header_.GetRecordCount())}
+        : node_{node}
+        , end_pos_{static_cast<int64_t>(node_->header_.GetRecordCount())}
     {
       ConstructSortedIndexes();
       while (pos_ < end_pos_) {
@@ -128,21 +141,21 @@ class Node16
       }
     }
 
-    Iterator(const Iterator &) = default;
-    Iterator(Iterator &&) noexcept = default;
+    Iterator(const Iterator&) = default;
+    Iterator(Iterator&&) noexcept = default;
 
-    auto operator=(const Iterator &) -> Iterator & = default;
-    auto operator=(Iterator &&) noexcept -> Iterator & = default;
+    auto operator=(const Iterator&) -> Iterator& = default;
+    auto operator=(Iterator&&) noexcept -> Iterator& = default;
 
-    /*##################################################################################
+    /*########################################################################*
      * Public destructors
-     *################################################################################*/
+     *########################################################################*/
 
     ~Iterator() = default;
 
-    /*##################################################################################
+    /*########################################################################*
      * Public operators
-     *################################################################################*/
+     *########################################################################*/
 
     /**
      * @param iter an iterator to be compared.
@@ -150,7 +163,7 @@ class Node16
      * @retval false otherwise.
      */
     constexpr auto
-    operator!=(const Iterator &iter) const  //
+    operator!=(const Iterator& iter) const  //
         -> bool
     {
       return node_ != iter.node_ || pos_ != iter.pos_;
@@ -161,9 +174,9 @@ class Node16
      */
     constexpr auto
     operator++()  //
-        -> Iterator &
+        -> Iterator&
     {
-      while (++pos_ < end_pos_ && node_->containers_[indexes_[pos_].second].IsEmpty()) {
+      for (++pos_; pos_ < end_pos_ && node_->containers_[indexes_[pos_].second].IsEmpty(); ++pos_) {
         // forward until the next key
       }
       return *this;
@@ -181,15 +194,16 @@ class Node16
       return {key, node_->containers_[idx]};
     }
 
-    /*##################################################################################
+    /*########################################################################*
      * Public utilities
-     *################################################################################*/
+     *########################################################################*/
 
     /**
      * @retval true if this iterator does not indicate any position.
      * @retval false otherwise.
      */
-    [[nodiscard]] constexpr auto
+    [[nodiscard]]
+    constexpr auto
     IsEmpty() const  //
         -> bool
     {
@@ -200,7 +214,8 @@ class Node16
      * @retval true if this iterator reaches the end position of a corresponding node.
      * @retval false otherwise.
      */
-    [[nodiscard]] constexpr auto
+    [[nodiscard]]
+    constexpr auto
     IsEnd() const  //
         -> bool
     {
@@ -208,9 +223,9 @@ class Node16
     }
 
    private:
-    /*##################################################################################
+    /*########################################################################*
      * Internal utilities
-     *################################################################################*/
+     *########################################################################*/
 
     /**
      * @brief Sort an index array for sequential access.
@@ -225,12 +240,12 @@ class Node16
       std::sort(indexes_.begin(), std::next(indexes_.begin(), end_pos_));
     }
 
-    /*##################################################################################
+    /*########################################################################*
      * Internal member variables
-     *################################################################################*/
+     *########################################################################*/
 
     /// a node to be scanned.
-    const Node16 *node_{nullptr};
+    const Node16* node_{nullptr};
 
     /// a current position.
     int64_t pos_{0};
@@ -242,9 +257,9 @@ class Node16
     std::array<std::pair<uint8_t, uint8_t>, k16> indexes_{};
   };
 
-  /*####################################################################################
+  /*##########################################################################*
    * Public constructors and assignment operators
-   *##################################################################################*/
+   *##########################################################################*/
 
   /**
    * @brief Create an expanded/shrinked node with a capacity of 16.
@@ -253,29 +268,30 @@ class Node16
    * @param orig_node an original node.
    */
   template <class Node4Or48>
-  explicit constexpr Node16(const Node4Or48 *orig_node)
-      : header_{kNode16, reinterpret_cast<const Header *>(orig_node)}
+  explicit constexpr Node16(  //
+      const Node4Or48* orig_node)
+      : header_{kNode16, reinterpret_cast<const Header*>(orig_node)}
   {
     for (auto [key, payload] : *orig_node) {
       InsertRecord(key, payload);
     }
   }
 
-  Node16(const Node16 &) = delete;
-  Node16(Node16 &&) = delete;
+  Node16(const Node16&) = delete;
+  Node16(Node16&&) = delete;
 
-  auto operator=(const Node16 &) -> Node16 & = delete;
-  auto operator=(Node16 &&) -> Node16 & = delete;
+  auto operator=(const Node16&) -> Node16& = delete;
+  auto operator=(Node16&&) -> Node16& = delete;
 
-  /*####################################################################################
+  /*##########################################################################*
    * Public destructors
-   *##################################################################################*/
+   *##########################################################################*/
 
   ~Node16() = default;
 
-  /*####################################################################################
+  /*##########################################################################*
    * Public builders
-   *##################################################################################*/
+   *##########################################################################*/
 
   /**
    * @brief Expand this node to a larger capacity.
@@ -284,9 +300,9 @@ class Node16
    */
   auto
   Expand()  //
-      -> Node *
+      -> Node*
   {
-    return reinterpret_cast<Node *>(new Node48_t{this});
+    return reinterpret_cast<Node*>(new Node48_t{this});
   }
 
   /**
@@ -296,14 +312,14 @@ class Node16
    */
   auto
   Shrink()  //
-      -> Node *
+      -> Node*
   {
-    return reinterpret_cast<Node *>(new Node4_t{this});
+    return reinterpret_cast<Node*>(new Node4_t{this});
   }
 
-  /*####################################################################################
+  /*##########################################################################*
    * Public utilities
-   *##################################################################################*/
+   *##########################################################################*/
 
   /**
    * @brief Search records by using a given key.
@@ -313,8 +329,9 @@ class Node16
    * @retval nullptr otherwise.
    */
   auto
-  SearchContainer(const uint8_t key)  //
-      -> Container *
+  SearchContainer(        //
+      const uint8_t key)  //
+      -> Container*
   {
     const auto pos = SearchPosition(key);
     return (pos < 0) ? nullptr : &(containers_[pos]);
@@ -351,7 +368,7 @@ class Node16
   void
   UpdateChild(  //
       const uint8_t key,
-      Node *child)
+      Node* child)
   {
     const auto pos = SearchPosition(key);
     containers_[pos] = Container{child};
@@ -367,10 +384,12 @@ class Node16
    * @param closed a flag for indicating closed-interval.
    * @return an iterator that indicates the position of a search key.
    */
-  [[nodiscard]] constexpr auto
+  [[nodiscard]]
+  constexpr auto
   GetIterator(  //
       const uint8_t partial_key,
-      const bool closed) const -> Iterator
+      const bool closed) const  //
+      -> Iterator
   {
     return Iterator{this, partial_key, closed};
   }
@@ -378,24 +397,28 @@ class Node16
   /**
    * @return an iterator that indicates a header of the node.
    */
-  [[nodiscard]] constexpr auto
-  GetEmptyIterator() const -> Iterator
+  [[nodiscard]]
+  constexpr auto
+  GetEmptyIterator() const  //
+      -> Iterator
   {
     return Iterator{this};
   }
 
-  /*####################################################################################
+  /*##########################################################################*
    * Public iterator utilities for range-based loops
-   *##################################################################################*/
+   *##########################################################################*/
 
-  [[nodiscard]] constexpr auto
+  [[nodiscard]]
+  constexpr auto
   begin() const  // NOLINT
       -> Iterator
   {
     return Iterator{this, 0};
   }
 
-  [[nodiscard]] constexpr auto
+  [[nodiscard]]
+  constexpr auto
   end() const  // NOLINT
       -> Iterator
   {
@@ -403,17 +426,19 @@ class Node16
   }
 
  private:
-  /*####################################################################################
+  /*##########################################################################*
    * Internal utility functions
-   *##################################################################################*/
+   *##########################################################################*/
 
   /**
    * @param partial_key a search key.
    * @retval the corresponding position of a search key if this node has it.
    * @retval a negative value otherwise.
    */
-  [[nodiscard]] auto
-  SearchPosition(const uint8_t partial_key)  //
+  [[nodiscard]]
+  auto
+  SearchPosition(                 //
+      const uint8_t partial_key)  //
       -> int64_t
   {
     const auto rec_count = header_.GetRecordCount();
@@ -421,8 +446,8 @@ class Node16
 #ifdef ART_USE_SSE2
     // use SIMD
     __m128i node_key{};
-    memcpy(&node_key, keys_, sizeof(__m128i));
-    const auto search_key = _mm_set1_epi8(partial_key);
+    std::memcpy(&node_key, keys_, sizeof(__m128i));
+    const auto search_key = _mm_set1_epi8(static_cast<char>(partial_key));
     const auto cmp = _mm_cmpeq_epi8(search_key, node_key);
     const auto mask = (1U << rec_count) - 1U;
     const auto bit_field = static_cast<uint32_t>(_mm_movemask_epi8(cmp)) & mask;
@@ -437,9 +462,9 @@ class Node16
     return -1;
   }
 
-  /*####################################################################################
+  /*##########################################################################*
    * Internal member variables
-   *##################################################################################*/
+   *##########################################################################*/
 
   /// a node header.
   Header header_{};
@@ -453,4 +478,4 @@ class Node16
 
 }  // namespace dbgroup::index::art::component
 
-#endif  // ART_COMPONENT_NODE_16_HPP
+#endif  // ART_DBGROUP_INDEX_ART_COMPONENT_NODE_16_HPP_

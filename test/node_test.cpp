@@ -14,29 +14,39 @@
  * limitations under the License.
  */
 
+// C++ standard libraries
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <tuple>
-
-#include "art/component/node_16.hpp"
-#include "art/component/node_256.hpp"
-#include "art/component/node_4.hpp"
-#include "art/component/node_48.hpp"
+#include <type_traits>
 
 // external libraries
-#include "gtest/gtest.h"
+#include <gtest/gtest.h>
+
+// our libraries
+#include <dbgroup/index/utility.hpp>
+
+// local sources
+#include "dbgroup/index/art/component/common.hpp"
+#include "dbgroup/index/art/component/node_16.hpp"
+#include "dbgroup/index/art/component/node_256.hpp"
+#include "dbgroup/index/art/component/node_4.hpp"
+#include "dbgroup/index/art/component/node_48.hpp"
+#include "dbgroup/index/art/component/node_header.hpp"
 
 namespace dbgroup::index::art::component::test
 {
-/*######################################################################################
+/*############################################################################*
  * Fixture definitions
- *####################################################################################*/
+ *############################################################################*/
 
 class NodeFixture : public testing::Test
 {
  protected:
-  /*####################################################################################
+  /*##########################################################################*
    * Type aliases
-   *##################################################################################*/
+   *##########################################################################*/
 
   using Payload = uint64_t;
   using Node_t = NodeHeader<Payload>;
@@ -45,15 +55,15 @@ class NodeFixture : public testing::Test
   using Node48_t = Node48<Payload>;
   using Node256_t = Node256<Payload>;
 
-  /*####################################################################################
+  /*##########################################################################*
    * Setup/Teardown
-   *##################################################################################*/
+   *##########################################################################*/
 
   void
   SetUp() override
   {
-    auto *node_4 = new Node4_t{};
-    node_ = std::unique_ptr<Node_t>{reinterpret_cast<Node_t *>(node_4)};
+    auto* node_4 = new Node4_t{};
+    node_ = std::unique_ptr<Node_t>{reinterpret_cast<Node_t*>(node_4)};
   }
 
   void
@@ -62,9 +72,9 @@ class NodeFixture : public testing::Test
     node_.reset(nullptr);
   }
 
-  /*####################################################################################
+  /*##########################################################################*
    * Utility functions
-   *##################################################################################*/
+   *##########################################################################*/
 
   template <class BaseNode>
   auto
@@ -95,9 +105,9 @@ class NodeFixture : public testing::Test
     return {type, base_rec_num, filled_rec_num};
   }
 
-  /*####################################################################################
+  /*##########################################################################*
    * Verification functions
-   *##################################################################################*/
+   *##########################################################################*/
 
   void
   VerifyConstructor()
@@ -107,8 +117,8 @@ class NodeFixture : public testing::Test
     EXPECT_EQ(node_->GetRecordCount(), 0);
     EXPECT_EQ(node_->GetPrefixLength(), 0);
     EXPECT_FALSE(node_->GetPayload());
-    auto *node_4 = reinterpret_cast<Node4_t *>(node_.get());
-    for ([[maybe_unused]] auto &&i : *node_4) {
+    auto* node_4 = reinterpret_cast<Node4_t*>(node_.get());
+    for ([[maybe_unused]] auto&& i : *node_4) {
       ASSERT_TRUE(true);  // the node must be empty
     }
   }
@@ -118,8 +128,8 @@ class NodeFixture : public testing::Test
   VerifyExpandNode()
   {
     const auto [type, base_num, filled_num] = GetNumberOfRecordInfo<BaseNode>();
-    auto *node = node_.get();
-    auto *base_node = reinterpret_cast<BaseNode *>(node);
+    auto* node = node_.get();
+    auto* base_node = reinterpret_cast<BaseNode*>(node);
 
     // fill the node
     for (size_t i = 0; i < base_num; ++i) {
@@ -137,7 +147,7 @@ class NodeFixture : public testing::Test
 
     // read the filled records
     for (size_t i = 0; i < filled_num; ++i) {
-      auto *container = base_node->SearchContainer(i);
+      auto* container = base_node->SearchContainer(i);
       ASSERT_NE(container, nullptr);
       if (i < base_num) {
         // check updated child pointers
@@ -146,16 +156,15 @@ class NodeFixture : public testing::Test
       } else {
         // check inserted payloads
         EXPECT_TRUE(container->HasPayload());
-        const auto &payload = container->GetPayload();
-        ASSERT_TRUE(payload);
-        EXPECT_EQ(payload.value(), i);
+        const auto& payload = container->GetPayload();
+        EXPECT_EQ(payload, i);
       }
     }
 
     if constexpr (!std::is_same_v<BaseNode, Node256_t>) {
       // create an expanded node
-      auto *expanded_node = new ExpandedNode{base_node};
-      node_.reset(reinterpret_cast<Node_t *>(expanded_node));
+      auto* expanded_node = new ExpandedNode{base_node};
+      node_.reset(reinterpret_cast<Node_t*>(expanded_node));
       EXPECT_TRUE(node_->HasCapacity());
       EXPECT_EQ(node_->GetNodeType(), type);
       EXPECT_EQ(node_->GetRecordCount(), filled_num);
@@ -169,9 +178,8 @@ class NodeFixture : public testing::Test
           EXPECT_EQ(container.GetChild(), node);  // NOLINT
         } else {
           EXPECT_TRUE(container.HasPayload());           // NOLINT
-          const auto &payload = container.GetPayload();  // NOLINT
-          ASSERT_TRUE(payload);
-          EXPECT_EQ(payload.value(), count);
+          const auto& payload = container.GetPayload();  // NOLINT
+          EXPECT_EQ(payload, count);
         }
         ++count;
       }
@@ -182,12 +190,12 @@ class NodeFixture : public testing::Test
   VerifyCreateNodesWithCompressedKey()
   {
     const char str_key[] = "0123456789abcde";
-    const auto *key = ConvertToBinaryKey(str_key);
+    const auto* key = ConvertToBinaryData(str_key);
     const auto key_len = sizeof(str_key);
     const Payload payload = 123;
 
     // create two nodes with prefix keys
-    auto *node = Node4_t::CreateNodes(key, key_len, 0, payload);
+    auto* node = Node4_t::CreateNodes(key, key_len, 0, payload);
 
     // check the first node's header
     EXPECT_EQ(node->GetNodeType(), kNode4);
@@ -196,39 +204,38 @@ class NodeFixture : public testing::Test
     EXPECT_FALSE(node->GetPayload());
 
     // get the child (second) node
-    auto *node_4 = reinterpret_cast<Node4_t *>(node);
-    auto *container = node_4->SearchContainer(str_key[7]);  // NOLINT
+    auto* node_4 = reinterpret_cast<Node4_t*>(node);
+    auto* container = node_4->SearchContainer(str_key[7]);  // NOLINT
     EXPECT_TRUE(container->HasChild());
 
     // check the second node's header
-    auto *child = container->GetChild();
+    auto* child = container->GetChild();
     EXPECT_EQ(child->GetNodeType(), kNode4);
     EXPECT_EQ(child->GetRecordCount(), 1);
     EXPECT_EQ(child->GetPrefixLength(), 7);
     EXPECT_FALSE(child->GetPayload());
 
     // check the embedded payload
-    node_4 = reinterpret_cast<Node4_t *>(child);
+    node_4 = reinterpret_cast<Node4_t*>(child);
     container = node_4->SearchContainer(str_key[15]);  // NOLINT
     EXPECT_TRUE(container->HasPayload());
-    const auto &out_payload = container->GetPayload();
-    ASSERT_TRUE(out_payload);
-    EXPECT_EQ(out_payload.value(), payload);
+    const auto& out_payload = container->GetPayload();
+    EXPECT_EQ(out_payload, payload);
 
     delete node;
     delete child;
   }
 
-  /*####################################################################################
+  /*##########################################################################*
    * Internal member variables
-   *##################################################################################*/
+   *##########################################################################*/
 
   std::unique_ptr<Node_t> node_{nullptr};
 };
 
-/*######################################################################################
+/*############################################################################*
  * Test definitions
- *####################################################################################*/
+ *############################################################################*/
 
 TEST_F(NodeFixture, ConstructNode4AndCheckItsHeader)
 {  //

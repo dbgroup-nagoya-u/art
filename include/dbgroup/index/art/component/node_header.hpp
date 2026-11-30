@@ -14,11 +14,18 @@
  * limitations under the License.
  */
 
-#ifndef ART_COMPONENT_NODE_HPP
-#define ART_COMPONENT_NODE_HPP
+#ifndef ART_DBGROUP_INDEX_ART_COMPONENT_NODE_HEADER_HPP_
+#define ART_DBGROUP_INDEX_ART_COMPONENT_NODE_HEADER_HPP_
 
-#include "common.hpp"
-#include "payload_container.hpp"
+// C++ standard libraries
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <optional>
+
+// local sources
+#include "dbgroup/index/art/component/common.hpp"
+#include "dbgroup/index/art/component/payload_container.hpp"
 
 namespace dbgroup::index::art::component
 {
@@ -27,22 +34,26 @@ template <class Payload>
 class NodeHeader
 {
  public:
-  /*####################################################################################
+  /*##########################################################################*
    * Type aliases
-   *##################################################################################*/
+   *##########################################################################*/
 
   using Container = PayloadContainer<Payload>;
 
-  /*####################################################################################
+  /*##########################################################################*
    * Public constructors and assignment operators
-   *##################################################################################*/
+   *##########################################################################*/
 
   /**
    * @brief Create an empty Node4 header.
    *
    */
   constexpr NodeHeader()
-      : node_type_{kNode4}, is_removed_{0}, record_count_{0}, deleted_count_{0}, level_{0}
+      : node_type_{kNode4}
+      , is_removed_{0}
+      , record_count_{0}
+      , deleted_count_{0}
+      , level_{0}
   {
   }
 
@@ -54,14 +65,14 @@ class NodeHeader
    */
   constexpr NodeHeader(  //
       const NodeType type,
-      const NodeHeader *orig_node)
-      : node_type_{type},
-        is_removed_{0},
-        record_count_{0},
-        deleted_count_{0},
-        level_{orig_node->level_},
-        prefix_{orig_node->prefix_},
-        payload_{orig_node->payload_}
+      const NodeHeader* orig_node)
+      : node_type_{type}
+      , is_removed_{0}
+      , record_count_{0}
+      , deleted_count_{0}
+      , level_{orig_node->level_}
+      , prefix_{orig_node->prefix_}
+      , payload_{orig_node->payload_}
   {
   }
 
@@ -73,41 +84,42 @@ class NodeHeader
    * @param match_len the length of a prefix.
    */
   NodeHeader(  //
-      const uint8_t *key,
+      const uint8_t* key,
       const size_t offset,
       const size_t match_len)
-      : node_type_{kNode4},
-        is_removed_{0},
-        record_count_{0},
-        deleted_count_{0},
-        level_{static_cast<uint32_t>(offset) + static_cast<uint32_t>(match_len)}
+      : node_type_{kNode4}
+      , is_removed_{0}
+      , record_count_{0}
+      , deleted_count_{0}
+      , level_{static_cast<uint32_t>(offset) + static_cast<uint32_t>(match_len)}
   {
     // set a key prefix
     prefix_.length = match_len;
-    memcpy(prefix_.key, &(key[offset]), match_len);
+    std::memcpy(prefix_.key, &(key[offset]), match_len);
   }
 
-  NodeHeader(const NodeHeader &) = default;
-  NodeHeader(NodeHeader &&) noexcept = default;
+  NodeHeader(const NodeHeader&) = default;
+  NodeHeader(NodeHeader&&) noexcept = default;
 
-  auto operator=(const NodeHeader &) -> NodeHeader & = default;
-  auto operator=(NodeHeader &&) noexcept -> NodeHeader & = default;
+  auto operator=(const NodeHeader&) -> NodeHeader& = default;
+  auto operator=(NodeHeader&&) noexcept -> NodeHeader& = default;
 
-  /*####################################################################################
+  /*##########################################################################*
    * Public destructors
-   *##################################################################################*/
+   *##########################################################################*/
 
   ~NodeHeader() = default;
 
-  /*####################################################################################
+  /*##########################################################################*
    * Public getters
-   *##################################################################################*/
+   *##########################################################################*/
 
   /**
    * @retval true if this node has free space for a new record.
    * @retval false otherwise.
    */
-  [[nodiscard]] constexpr auto
+  [[nodiscard]]
+  constexpr auto
   HasCapacity() const  //
       -> bool
   {
@@ -128,7 +140,8 @@ class NodeHeader
    * @retval true if this node can shrink to a smaller one.
    * @retval false otherwise.
    */
-  [[nodiscard]] constexpr auto
+  [[nodiscard]]
+  constexpr auto
   CanShrink() const  //
       -> bool
   {
@@ -153,9 +166,10 @@ class NodeHeader
    * @retval a positive value if the compressed key is larger than the given key.
    * @retval zero otherwise.
    */
-  [[nodiscard]] constexpr auto
+  [[nodiscard]]
+  constexpr auto
   PrefixCmp(  //
-      const uint8_t *key,
+      const uint8_t* key,
       const size_t key_len) const  //
       -> int
   {
@@ -164,13 +178,14 @@ class NodeHeader
     const auto offset = level_ - prefix_.length;
     const auto suffix_len = key_len - offset;
     const auto comp_len = (prefix_.length < suffix_len) ? prefix_.length : suffix_len;
-    return memcmp(prefix_.key, &(key[offset]), comp_len);
+    return std::memcmp(prefix_.key, &(key[offset]), comp_len);
   }
 
   /**
    * @return a node type (kNode4/16/48/256).
    */
-  [[nodiscard]] constexpr auto
+  [[nodiscard]]
+  constexpr auto
   GetNodeType() const  //
       -> NodeType
   {
@@ -180,7 +195,8 @@ class NodeHeader
   /**
    * @return the number of records in this node (includes deleted ones).
    */
-  [[nodiscard]] constexpr auto
+  [[nodiscard]]
+  constexpr auto
   GetRecordCount() const  //
       -> size_t
   {
@@ -190,7 +206,8 @@ class NodeHeader
   /**
    * @return the number of records in this node (includes deleted ones).
    */
-  [[nodiscard]] constexpr auto
+  [[nodiscard]]
+  constexpr auto
   GetLevel() const  //
       -> size_t
   {
@@ -200,7 +217,8 @@ class NodeHeader
   /**
    * @return the length of a prefix-key.
    */
-  [[nodiscard]] constexpr auto
+  [[nodiscard]]
+  constexpr auto
   GetPrefixLength() const  //
       -> size_t
   {
@@ -211,8 +229,10 @@ class NodeHeader
    * @param pos the position to be extracted.
    * @return a partial prefix-key.
    */
-  [[nodiscard]] constexpr auto
-  GetPrefixAt(const size_t pos) const  //
+  [[nodiscard]]
+  constexpr auto
+  GetPrefixAt(                 //
+      const size_t pos) const  //
       -> uint8_t
   {
     return prefix_.key[pos];
@@ -221,7 +241,8 @@ class NodeHeader
   /**
    * @return the embedded container in a header.
    */
-  [[nodiscard]] constexpr auto
+  [[nodiscard]]
+  constexpr auto
   GetContainer() const  //
       -> Container
   {
@@ -232,16 +253,17 @@ class NodeHeader
    * @retval an embedded payload if exist.
    * @retval std::nullopt otherwise.
    */
-  [[nodiscard]] constexpr auto
+  [[nodiscard]]
+  constexpr auto
   GetPayload() const  //
       -> std::optional<Payload>
   {
     return payload_.GetPayload();
   }
 
-  /*####################################################################################
+  /*##########################################################################*
    * Public setters
-   *##################################################################################*/
+   *##########################################################################*/
 
   /**
    * @brief Increment the number of records in this node.
@@ -258,7 +280,8 @@ class NodeHeader
    *
    */
   constexpr void
-  AddDeletedCount(const int64_t diff)
+  AddDeletedCount(  //
+      const int64_t diff)
   {
     deleted_count_ += diff;
   }
@@ -269,10 +292,11 @@ class NodeHeader
    * @param reduce_len the length of reduction.
    */
   void
-  ReducePrefix(const size_t reduce_len)
+  ReducePrefix(  //
+      const size_t reduce_len)
   {
     prefix_.length -= reduce_len;
-    memmove(&(prefix_.key[0]), &(prefix_.key[reduce_len]), prefix_.length);
+    std::memmove(&(prefix_.key[0]), &(prefix_.key[reduce_len]), prefix_.length);
   }
 
   /**
@@ -281,7 +305,8 @@ class NodeHeader
    * @param payload a payload to be embedded.
    */
   constexpr void
-  SetPayload(const Payload payload)
+  SetPayload(  //
+      const Payload payload)
   {
     payload_.SetPayload(payload);
   }
@@ -294,7 +319,8 @@ class NodeHeader
    * @retval kKeyExist otherwise.
    */
   constexpr auto
-  SetPayloadIfEmpty(const Payload payload)  //
+  SetPayloadIfEmpty(          //
+      const Payload payload)  //
       -> ReturnCode
   {
     return payload_.SetPayloadIfEmpty(payload);
@@ -308,7 +334,8 @@ class NodeHeader
    * @retval kKeyNotExist otherwise.
    */
   constexpr auto
-  UpdatePayloadIfExist(const Payload payload)  //
+  UpdatePayloadIfExist(       //
+      const Payload payload)  //
       -> ReturnCode
   {
     return payload_.UpdatePayloadIfExist(payload);
@@ -327,9 +354,9 @@ class NodeHeader
     return kSuccess;
   }
 
-  /*####################################################################################
+  /*##########################################################################*
    * Public utilities
-   *##################################################################################*/
+   *##########################################################################*/
 
   /**
    * @brief Check a given key and the embedded key have the same prefix.
@@ -344,13 +371,13 @@ class NodeHeader
    */
   auto
   HasSamePrifixWith(  //
-      const uint8_t *key,
+      const uint8_t* key,
       const size_t key_len,
-      int64_t &offset) const  //
+      int64_t& offset) const  //
       -> bool
   {
     if (key_len - offset >= prefix_.length
-        && memcmp(&(key[offset]), prefix_.key, prefix_.length) == 0) {
+        && std::memcmp(&(key[offset]), prefix_.key, prefix_.length) == 0) {
       // the prefix of a given key matches a commpressed key
       offset += prefix_.length;
       return true;
@@ -366,7 +393,7 @@ class NodeHeader
    */
   constexpr auto
   GetMatchLengthWithPrefix(  //
-      const uint8_t *key,
+      const uint8_t* key,
       const size_t key_len,
       size_t offset) const  //
       -> size_t
@@ -391,17 +418,17 @@ class NodeHeader
    */
   void
   CopyPrefixTo(  //
-      uint8_t *key,
-      int64_t &offset)
+      uint8_t* key,
+      int64_t& offset)
   {
-    memcpy(&(key[offset]), prefix_.key, prefix_.length);
+    std::memcpy(&(key[offset]), prefix_.key, prefix_.length);
     offset += prefix_.length;
   }
 
  private:
-  /*####################################################################################
+  /*##########################################################################*
    * Internal member variables
-   *##################################################################################*/
+   *##########################################################################*/
 
   /// the type of this node.
   uint32_t node_type_ : 2;
@@ -416,7 +443,7 @@ class NodeHeader
   uint32_t deleted_count_ : 8;
 
   /// the level of this node in an entire tree.
-  uint32_t level_ : 12;
+  uint32_t level_ : kLevelBitNum;
 
   uint64_t : 0;  // lock region.
 
@@ -429,4 +456,4 @@ class NodeHeader
 
 }  // namespace dbgroup::index::art::component
 
-#endif  // ART_COMPONENT_NODE_HPP
+#endif  // ART_DBGROUP_INDEX_ART_COMPONENT_NODE_HEADER_HPP_

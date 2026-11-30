@@ -14,13 +14,20 @@
  * limitations under the License.
  */
 
-#ifndef ART_COMPONENT_NODE_48_HPP
-#define ART_COMPONENT_NODE_48_HPP
+#ifndef ART_DBGROUP_INDEX_ART_COMPONENT_NODE_48_HPP_
+#define ART_DBGROUP_INDEX_ART_COMPONENT_NODE_48_HPP_
+
+// C++ standard libraries
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <utility>
 
 // local sources
-#include "common.hpp"
-#include "node_header.hpp"
-#include "payload_container.hpp"
+#include "dbgroup/index/art/component/common.hpp"
+#include "dbgroup/index/art/component/node_header.hpp"
+#include "dbgroup/index/art/component/payload_container.hpp"
 
 namespace dbgroup::index::art::component
 {
@@ -41,9 +48,9 @@ template <class Payload>
 class Node48
 {
  public:
-  /*####################################################################################
+  /*##########################################################################*
    * Type aliases
-   *##################################################################################*/
+   *##########################################################################*/
 
   using Container = PayloadContainer<Payload>;
   using Node = NodeHeader<Payload>;
@@ -51,9 +58,9 @@ class Node48
   using Node256_t = Node256<Payload>;
   using Header = Node;
 
-  /*####################################################################################
+  /*##########################################################################*
    * Public internal classes
-   *##################################################################################*/
+   *##########################################################################*/
 
   /**
    * @brief An internal class for range-based loops.
@@ -62,16 +69,21 @@ class Node48
   class Iterator
   {
    public:
-    /*##################################################################################
+    /*########################################################################*
      * Public constructors and assignment operators
-     *################################################################################*/
+     *########################################################################*/
 
     /**
      * @brief Create an empty (indicating a header position) iterator.
      *
      * @param node a node to be scanned.
      */
-    explicit constexpr Iterator(const Node48 *node) : node_{node}, pos_{-1} {}
+    explicit constexpr Iterator(  //
+        const Node48* node)
+        : node_{node}
+        , pos_{-1}
+    {
+    }
 
     /**
      * @brief Create a new iterator.
@@ -80,9 +92,10 @@ class Node48
      * @param pos an initial position of this iterator.
      */
     constexpr Iterator(  //
-        const Node48 *node,
+        const Node48* node,
         const size_t pos)
-        : node_{node}, pos_{static_cast<int64_t>(pos)}
+        : node_{node}
+        , pos_{static_cast<int64_t>(pos)}
     {
       for (auto idx = node_->indexes_[pos_];
            pos_ < static_cast<int64_t>(k256) && (idx < 0 || node_->containers_[idx].IsEmpty());
@@ -99,10 +112,11 @@ class Node48
      * @param closed a flag for indicating a closed-interval.
      */
     constexpr Iterator(  //
-        const Node48 *node,
+        const Node48* node,
         const uint8_t partial_key,
         const bool closed)
-        : node_{node}, pos_{partial_key + (closed ? 0 : 1)}
+        : node_{node}
+        , pos_{partial_key + (closed ? 0 : 1)}
     {
       for (auto idx = node_->indexes_[pos_];
            pos_ < static_cast<int64_t>(k256) && (idx < 0 || node_->containers_[idx].IsEmpty());
@@ -111,21 +125,21 @@ class Node48
       }
     }
 
-    Iterator(const Iterator &) = default;
-    Iterator(Iterator &&) noexcept = default;
+    Iterator(const Iterator&) = default;
+    Iterator(Iterator&&) noexcept = default;
 
-    auto operator=(const Iterator &) -> Iterator & = default;
-    auto operator=(Iterator &&) noexcept -> Iterator & = default;
+    auto operator=(const Iterator&) -> Iterator& = default;
+    auto operator=(Iterator&&) noexcept -> Iterator& = default;
 
-    /*##################################################################################
+    /*########################################################################*
      * Public destructors
-     *################################################################################*/
+     *########################################################################*/
 
     ~Iterator() = default;
 
-    /*##################################################################################
+    /*########################################################################*
      * Public operators
-     *################################################################################*/
+     *########################################################################*/
 
     /**
      * @param iter an iterator to be compared.
@@ -133,7 +147,7 @@ class Node48
      * @retval false otherwise.
      */
     constexpr auto
-    operator!=(const Iterator &iter) const  //
+    operator!=(const Iterator& iter) const  //
         -> bool
     {
       return node_ != iter.node_ || pos_ != iter.pos_;
@@ -144,7 +158,7 @@ class Node48
      */
     constexpr auto
     operator++()  //
-        -> Iterator &
+        -> Iterator&
     {
       for (auto idx = node_->indexes_[++pos_];
            pos_ < static_cast<int64_t>(k256) && (idx < 0 || node_->containers_[idx].IsEmpty());
@@ -165,15 +179,16 @@ class Node48
       return {pos_, node_->containers_[node_->indexes_[pos_]]};
     }
 
-    /*##################################################################################
+    /*########################################################################*
      * Public utilities
-     *################################################################################*/
+     *########################################################################*/
 
     /**
      * @retval true if this iterator does not indicate any position.
      * @retval false otherwise.
      */
-    [[nodiscard]] constexpr auto
+    [[nodiscard]]
+    constexpr auto
     IsEmpty() const  //
         -> bool
     {
@@ -184,7 +199,8 @@ class Node48
      * @retval true if this iterator reaches the end position of a corresponding node.
      * @retval false otherwise.
      */
-    [[nodiscard]] constexpr auto
+    [[nodiscard]]
+    constexpr auto
     IsEnd() const  //
         -> bool
     {
@@ -192,20 +208,20 @@ class Node48
     }
 
    private:
-    /*##################################################################################
+    /*########################################################################*
      * Internal member variables
-     *################################################################################*/
+     *########################################################################*/
 
     /// a node to be scanned.
-    const Node48 *node_{nullptr};
+    const Node48* node_{nullptr};
 
     /// a current position.
     int64_t pos_{0};
   };
 
-  /*####################################################################################
+  /*##########################################################################*
    * Public constructors and assignment operators
-   *##################################################################################*/
+   *##########################################################################*/
 
   /**
    * @brief Create an expanded/shrinked node with a capacity of 48.
@@ -214,30 +230,31 @@ class Node48
    * @param orig_node an original node.
    */
   template <class Node16Or256>
-  explicit Node48(const Node16Or256 *orig_node)
-      : header_{kNode48, reinterpret_cast<const Header *>(orig_node)}
+  explicit Node48(  //
+      const Node16Or256* orig_node)
+      : header_{kNode48, reinterpret_cast<const Header*>(orig_node)}
   {
-    memset(indexes_, -1, k256);
+    std::memset(indexes_, -1, k256);
     for (auto [key, payload] : *orig_node) {
       InsertRecord(key, payload);
     }
   }
 
-  Node48(const Node48 &) = delete;
-  Node48(Node48 &&) = delete;
+  Node48(const Node48&) = delete;
+  Node48(Node48&&) = delete;
 
-  auto operator=(const Node48 &) -> Node48 & = delete;
-  auto operator=(Node48 &&) -> Node48 & = delete;
+  auto operator=(const Node48&) -> Node48& = delete;
+  auto operator=(Node48&&) -> Node48& = delete;
 
-  /*####################################################################################
+  /*##########################################################################*
    * Public destructors
-   *##################################################################################*/
+   *##########################################################################*/
 
   ~Node48() = default;
 
-  /*####################################################################################
+  /*##########################################################################*
    * Public builders
-   *##################################################################################*/
+   *##########################################################################*/
 
   /**
    * @brief Expand this node to a larger capacity.
@@ -246,9 +263,9 @@ class Node48
    */
   auto
   Expand()  //
-      -> Node *
+      -> Node*
   {
-    return reinterpret_cast<Node *>(new Node256_t{this});
+    return reinterpret_cast<Node*>(new Node256_t{this});
   }
 
   /**
@@ -258,14 +275,14 @@ class Node48
    */
   auto
   Shrink()  //
-      -> Node *
+      -> Node*
   {
-    return reinterpret_cast<Node *>(new Node16_t{this});
+    return reinterpret_cast<Node*>(new Node16_t{this});
   }
 
-  /*####################################################################################
+  /*##########################################################################*
    * Public utilities
-   *##################################################################################*/
+   *##########################################################################*/
 
   /**
    * @brief Search records by using a given key.
@@ -275,8 +292,9 @@ class Node48
    * @retval nullptr otherwise.
    */
   auto
-  SearchContainer(const uint8_t partial_key)  //
-      -> Container *
+  SearchContainer(                //
+      const uint8_t partial_key)  //
+      -> Container*
   {
     const auto idx = indexes_[partial_key];
     return (idx < 0) ? nullptr : &(containers_[idx]);
@@ -313,7 +331,7 @@ class Node48
   void
   UpdateChild(  //
       const uint8_t key,
-      Node *child)
+      Node* child)
   {
     const auto idx = indexes_[key];
     containers_[idx] = Container{child};
@@ -329,10 +347,12 @@ class Node48
    * @param closed a flag for indicating closed-interval.
    * @return an iterator that indicates the position of a search key.
    */
-  [[nodiscard]] constexpr auto
+  [[nodiscard]]
+  constexpr auto
   GetIterator(  //
       const uint8_t partial_key,
-      const bool closed) const -> Iterator
+      const bool closed) const  //
+      -> Iterator
   {
     return Iterator{this, partial_key, closed};
   }
@@ -340,24 +360,28 @@ class Node48
   /**
    * @return an iterator that indicates a header of the node.
    */
-  [[nodiscard]] constexpr auto
-  GetEmptyIterator() const -> Iterator
+  [[nodiscard]]
+  constexpr auto
+  GetEmptyIterator() const  //
+      -> Iterator
   {
     return Iterator{this};
   }
 
-  /*####################################################################################
+  /*##########################################################################*
    * Public iterator utilities for range-based loops
-   *##################################################################################*/
+   *##########################################################################*/
 
-  [[nodiscard]] constexpr auto
+  [[nodiscard]]
+  constexpr auto
   begin() const  // NOLINT
       -> Iterator
   {
     return Iterator{this, 0};
   }
 
-  [[nodiscard]] constexpr auto
+  [[nodiscard]]
+  constexpr auto
   end() const  // NOLINT
       -> Iterator
   {
@@ -365,9 +389,9 @@ class Node48
   }
 
  private:
-  /*####################################################################################
+  /*##########################################################################*
    * Internal member variables
-   *##################################################################################*/
+   *##########################################################################*/
 
   /// a node header.
   Header header_{};
@@ -381,4 +405,4 @@ class Node48
 
 }  // namespace dbgroup::index::art::component
 
-#endif  // ART_COMPONENT_NODE_48_HPP
+#endif  // ART_DBGROUP_INDEX_ART_COMPONENT_NODE_48_HPP_

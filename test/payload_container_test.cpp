@@ -14,30 +14,37 @@
  * limitations under the License.
  */
 
-#include "art/component/payload_container.hpp"
+// the corresponding header
+#include "dbgroup/index/art/component/payload_container.hpp"
+
+// C++ standard libraries
+#include <cstdint>
 
 // external libraries
-#include "gtest/gtest.h"
+#include <gtest/gtest.h>
+
+// local sources
+#include "dbgroup/index/art/component/common.hpp"
 
 namespace dbgroup::index::art::component::test
 {
-/*######################################################################################
+/*############################################################################*
  * Fixture definitions
- *####################################################################################*/
+ *############################################################################*/
 
 class PayloadContainerFixture : public testing::Test
 {
  protected:
-  /*####################################################################################
+  /*##########################################################################*
    * Type aliases
-   *##################################################################################*/
+   *##########################################################################*/
 
   using Payload = uint64_t;
   using Container = PayloadContainer<Payload>;
 
-  /*####################################################################################
+  /*##########################################################################*
    * Setup/Teardown
-   *##################################################################################*/
+   *##########################################################################*/
 
   void
   SetUp() override
@@ -50,9 +57,9 @@ class PayloadContainerFixture : public testing::Test
   }
 };
 
-/*######################################################################################
+/*############################################################################*
  * Test definitions
- *####################################################################################*/
+ *############################################################################*/
 
 TEST_F(PayloadContainerFixture, EmptyContainerHasNoValue)
 {
@@ -66,7 +73,7 @@ TEST_F(PayloadContainerFixture, EmptyContainerHasNoValue)
 
 TEST_F(PayloadContainerFixture, ContainerWithNodePointerHasChild)
 {
-  auto *dummy_ptr = reinterpret_cast<void *>(this);
+  auto* dummy_ptr = reinterpret_cast<void*>(this);
   const Container child_container{dummy_ptr};
 
   EXPECT_FALSE(child_container.IsEmpty());
@@ -84,9 +91,8 @@ TEST_F(PayloadContainerFixture, ContainerWithPayloadHasPayload)
   EXPECT_FALSE(payload_container.IsEmpty());
   EXPECT_FALSE(payload_container.HasChild());
   EXPECT_TRUE(payload_container.HasPayload());
-  const auto &out_payload = payload_container.GetPayload();
-  EXPECT_TRUE(out_payload);
-  EXPECT_EQ(out_payload.value(), actual_payload);
+  const auto& out_payload = payload_container.GetPayload();
+  EXPECT_EQ(out_payload, actual_payload);
 }
 
 TEST_F(PayloadContainerFixture, PayloadSettersUpdatePayloadValue)
@@ -96,19 +102,16 @@ TEST_F(PayloadContainerFixture, PayloadSettersUpdatePayloadValue)
   Container payload_container{};
 
   EXPECT_EQ(payload_container.SetPayloadIfEmpty(old_payload), kSuccess);
-  auto &&out_payload = payload_container.GetPayload();  // NOLINT
-  EXPECT_TRUE(out_payload);
-  EXPECT_EQ(out_payload.value(), old_payload);
+  auto&& out_payload = payload_container.GetPayload();  // NOLINT
+  EXPECT_EQ(out_payload, old_payload);
 
   EXPECT_EQ(payload_container.SetPayloadIfEmpty(new_payload), kKeyExist);
   out_payload = payload_container.GetPayload();  // NOLINT
-  EXPECT_TRUE(out_payload);
-  EXPECT_EQ(out_payload.value(), old_payload);
+  EXPECT_EQ(out_payload, old_payload);
 
   payload_container.SetPayload(new_payload);
   out_payload = payload_container.GetPayload();  // NOLINT
-  EXPECT_TRUE(out_payload);
-  EXPECT_EQ(out_payload.value(), new_payload);
+  EXPECT_EQ(out_payload, new_payload);
 }
 
 }  // namespace dbgroup::index::art::component::test
