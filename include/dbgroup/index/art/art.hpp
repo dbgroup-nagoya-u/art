@@ -493,14 +493,18 @@ class Art
             // the prefix is larger than the end key
             break;
           }
-          if (p_cmp < 0 || r_cmp < 0) {
-            // the prefix is smaller than the end key, so the partial tree is to be scanned
+          if (p_cmp < 0 || r_cmp < 0 || &iter == &stack.back().second) {
+            // the prefix is smaller than the end key (or the current record matches the
+            // closed end key in the bottom node), so the partial tree is to be scanned
             has_end_key_ = p_cmp == 0;
             stack_.emplace_back(node, std::move(iter));
             continue;
           }
           // the prefix is the same with the end key, so we can ignore a current node in scanning
         }
+      } else {
+        // all the traversed nodes are in the scan range
+        stack_ = std::move(stack);
       }
     }
 
@@ -650,7 +654,7 @@ class Art
 
       // there is a duplicate key, so check it is a child node
       if (!container->HasChild()) {
-        if (container->HasPayload()) {
+        if (!container->HasPayload()) {
           // a record has been deleted, so reuse it
           node->AddDeletedCount(-1);
         }
