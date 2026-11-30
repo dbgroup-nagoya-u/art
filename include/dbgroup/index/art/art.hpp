@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <cstring>
 #include <optional>
+#include <stdexcept>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -44,22 +45,26 @@
 
 namespace dbgroup::index::art
 {
-
 /**
  * @brief A class for representing adaptive radix trees (ARTs).
  *
- * @tparam Key a key type.
- * @tparam Payload a value type.
+ * This class provides the standard APIs, which output payloads via
+ * `PayloadBuf`.
+ *
+ * @tparam Key A class of stored keys.
+ * @tparam Payload A class of stored payloads.
+ * @note Pointer keys are treated as variable-length binary keys, and payloads
+ * must have fixed lengths of eight bytes.
+ * @note The APIs of this class are not thread-safe.
  */
 template <class Key, class Payload>
 class Art
 {
- public:
   /*##########################################################################*
-   * Type aliases
+   * Internal types
    *##########################################################################*/
 
-  using ScanKey = std::optional<std::tuple<const Key&, size_t, bool>>;
+  using ScanKey = std::optional<std::tuple<Key, size_t, bool>>;
   using NodeType = component::NodeType;
   using Container = component::PayloadContainer<Payload>;
   using Node_t = component::NodeHeader<Payload>;
@@ -75,18 +80,28 @@ class Art
   using Stack_t = std::vector<std::pair<Node_t*, size_t>>;
 
   /*##########################################################################*
-   * Public constants
+   * Internal constants
    *##########################################################################*/
 
   /// @brief A flag for indicating variable-length keys.
   static constexpr bool kIsVarKey = std::is_pointer_v<Key>;
 
-  /// @brief The maximum length of keys.
+  /// @brief The maximum size of keys.
   static constexpr size_t kMaxKeySize = kIsVarKey ? kMaxVarKeySize : sizeof(Key);
 
+ public:
   /*##########################################################################*
-   * Public internal classes
+   * Public type declarations
    *##########################################################################*/
+
+  /// @brief A class of keys.
+  using KeyType = Key;
+
+  /// @brief A class of payloads.
+  using PayloadType = Payload;
+
+  /// @brief A buffer for receiving payloads from this index.
+  using PayloadBuf = ::dbgroup::index::PayloadBuf<Payload, sizeof(Payload)>;
 
   /**
    * @brief A class for iterating through scan results.
@@ -595,56 +610,69 @@ class Art
    * Public destructors
    *##########################################################################*/
 
+  /**
+   * @brief Destroy the object.
+   *
+   */
   ~Art() { DeleteChildren(root_); }
 
   /*##########################################################################*
-   * Public utilities
+   * Public read APIs
    *##########################################################################*/
 
   /**
-   * @brief The entity of a function for reading records.
+   * @brief Read the payload corresponding to a given key if it exists.
    *
-   * @param key a target key.
-   * @param key_len the length of a target key.
-   * @retval the payload of a given key wrapped with std::optional if it is in this tree.
-   * @retval std::nullopt otherwise.
+   * @param[in] key A search key.
+   * @param[in] key_len The length of a target key.
+   * @param[out] out A buffer for storing a read payload (ignored if nullptr).
+   * @retval true if the key exists.
+   * @retval false otherwise.
+   * @throws std::invalid_argument if the key length is invalid.
+   * @note If this function returns false, the contents of `out` are
+   * unspecified.
    */
   auto
   Read(  //
       const Key& key,
-      const size_t key_len = sizeof(Key))  //
-      -> std::optional<Payload>
+      const size_t key_len,
+      PayloadBuf* const out)  //
+      -> bool
   {
+    VerifyKeyLength(key_len);
     const auto* binary_key = ConvertToBinaryData(key);
     auto&& stack = SearchTargetNode(binary_key, key_len);
     auto [node, offset] = stack.back();
-    if (offset < key_len - 1) return std::nullopt;  // prefix matching failed
+    if (offset < key_len - 1) return false;  // prefix matching failed
 
     if (offset < key_len) {
       // search a payload in a current node
       auto* container = SearchContainer(node, binary_key[offset]);
-      if (!container) return std::nullopt;
-      if (!container->HasChild()) return container->GetPayload();
+      if (!container) return false;
+      if (!container->HasChild()) return CopyPayload(container->GetPayload(), out);
       node = container->GetChild();  // check child's header
     }
 
     // a node may have a payload in its header
-    return node->GetPayload();
+    return CopyPayload(node->GetPayload(), out);
   }
 
   /**
-   * @brief The entity of a function for scanning records.
+   * @brief Perform a range scan in forward order with given keys.
    *
-   * @param begin_key a pair of a begin key and its openness (true=closed).
-   * @param end_key a pair of an end key and its openness (true=closed).
-   * @return an iterator to access scanned records.
+   * @param begin_key A pair of a begin key and its openness (true=closed).
+   * @param end_key A pair of an end key and its openness (true=closed).
+   * @return An iterator for accessing the records in forward order.
+   * @throws std::invalid_argument if the length of a given key is invalid.
    */
+  [[nodiscard]]
   auto
   Scan(  //
       const ScanKey& begin_key = std::nullopt,
       const ScanKey& end_key = std::nullopt)  //
       -> Iterator
   {
+    VerifyScanKeys(begin_key, end_key);
     return Iterator{begin_key, end_key, root_};
   }
 
@@ -653,27 +681,32 @@ class Art
    *##########################################################################*/
 
   /**
-   * @brief The entity of a function for putting records.
+   * @brief Write (i.e., put) a given key/payload pair.
    *
-   * @param key a target key to be written.
-   * @param payload a target payload to be written.
-   * @param key_len the length of a target key.
-   * @return kSuccess.
+   * @param key A target key.
+   * @param key_len The length of a target key.
+   * @param payload A target payload.
+   * @param pay_len The length of a target payload.
+   * @param merger A function for merging payloads.
+   * @throws std::invalid_argument if the key or payload length is invalid.
    */
-  auto
+  void
   Write(  //
       const Key& key,
+      const size_t key_len,
       const Payload& payload,
-      const size_t key_len = sizeof(Key))  //
-      -> ReturnCode
+      const size_t pay_len,
+      Merger<Payload, Payload> merger = nullptr)
   {
+    VerifyKeyLength(key_len);
+    VerifyPayloadLength(pay_len);
     const auto* binary_key = ConvertToBinaryData(key);
     auto&& stack = SearchTargetNode(binary_key, key_len);
     auto [node, offset] = stack.back();
     if (offset < key_len - 1 || offset < node->GetLevel()) {
-      // prefix mathing failed
+      // prefix matching failed
       InsertNewNodes(stack, binary_key, key_len, payload);
-      return kSuccess;
+      return;
     }
 
     if (offset < key_len) {
@@ -687,49 +720,61 @@ class Art
           node = ExpandNode(stack, binary_key);
         }
         InsertRecord(node, partial_key, payload);
-        return kSuccess;
+        return;
       }
 
       // there is a duplicate key, so check it is a child node
       if (!container->HasChild()) {
-        if (!container->HasPayload()) {
+        if (const auto& cur = container->GetPayload(); cur) {
+          container->SetPayload(MergePayload(*cur, payload, merger));
+        } else {
           // a record has been deleted, so reuse it
           node->AddDeletedCount(-1);
+          container->SetPayload(payload);
         }
-        container->SetPayload(payload);
-        return kSuccess;
+        return;
       }
       node = container->GetChild();  // check child's header
     }
 
     // a node may have a payload in its header
-    node->SetPayload(payload);
-    return kSuccess;
+    if (const auto& cur = node->GetPayload(); cur) {
+      node->SetPayload(MergePayload(*cur, payload, merger));
+    } else {
+      node->SetPayload(payload);
+    }
   }
 
   /**
-   * @brief The entity of a function for inserting records.
+   * @brief Insert a given key/payload pair.
    *
-   * @param key a target key to be inserted.
-   * @param payload a target payload to be inserted.
-   * @param key_len the length of a target key.
-   * @retval.kSuccess if inserted.
-   * @retval kKeyExist otherwise.
+   * @param[in] key A target key.
+   * @param[in] key_len The length of a target key.
+   * @param[in] payload A target payload.
+   * @param[in] pay_len The length of a target payload.
+   * @param[out] old A buffer for storing an existing payload (ignored if nullptr).
+   * @retval true if a new record is inserted.
+   * @retval false if the key exists.
+   * @throws std::invalid_argument if the key or payload length is invalid.
    */
   auto
   Insert(  //
       const Key& key,
+      const size_t key_len,
       const Payload& payload,
-      const size_t key_len = sizeof(Key))  //
-      -> ReturnCode
+      const size_t pay_len,
+      PayloadBuf* const old = nullptr)  //
+      -> bool
   {
+    VerifyKeyLength(key_len);
+    VerifyPayloadLength(pay_len);
     const auto* binary_key = ConvertToBinaryData(key);
     auto&& stack = SearchTargetNode(binary_key, key_len);
     auto [node, offset] = stack.back();
     if (offset < key_len - 1 || offset < node->GetLevel()) {
-      // prefix mathing failed
+      // prefix matching failed
       InsertNewNodes(stack, binary_key, key_len, payload);
-      return kSuccess;
+      return true;
     }
 
     if (offset < key_len) {
@@ -743,104 +788,239 @@ class Art
           node = ExpandNode(stack, binary_key);
         }
         InsertRecord(node, partial_key, payload);
-        return kSuccess;
+        return true;
       }
 
       // there is a duplicate key, so check uniqueness
-      if (container->HasPayload()) return kKeyExist;  // a payload has been embedded
+      if (CopyPayload(container->GetPayload(), old)) return false;
       if (!container->HasChild()) {
         // a record has been deleted, so reuse it
         node->AddDeletedCount(-1);
         container->SetPayload(payload);
-        return kSuccess;
+        return true;
       }
       node = container->GetChild();  // check child's header
     }
 
     // a node may have a payload in its header
-    return node->SetPayloadIfEmpty(payload);
+    if (CopyPayload(node->GetPayload(), old)) return false;
+    node->SetPayload(payload);
+    return true;
   }
 
   /**
-   * @brief The entity of a function for updating records.
+   * @brief Update a record using a given key/payload pair.
    *
-   * @param key a target key to be updated.
-   * @param payload a payload for updating.
-   * @param key_len the length of a target key.
-   * @retval kSuccess if updated.
-   * @retval kKeyNotExist otherwise.
+   * @tparam T A class of a given payload (only `Payload` is supported).
+   * @param[in] key A target key.
+   * @param[in] key_len The length of a target key.
+   * @param[in] payload A target payload.
+   * @param[in] pay_len The length of a target payload.
+   * @param[out] old A buffer for storing a previous payload (ignored if nullptr).
+   * @param[in] merger A function for merging payloads.
+   * @retval true if the key exists (i.e., succeeded).
+   * @retval false otherwise.
+   * @throws std::invalid_argument if the key or payload length is invalid.
    */
+  template <class T = Payload>
   auto
   Update(  //
       const Key& key,
-      const Payload& payload,
-      const size_t key_len = sizeof(Key))  //
-      -> ReturnCode
+      const size_t key_len,
+      const std::type_identity_t<T>& payload,
+      const size_t pay_len,
+      PayloadBuf* const old = nullptr,
+      Merger<Payload, T> merger = nullptr)  //
+      -> bool
   {
+    static_assert(std::is_same_v<T, Payload>, "The update API requires the Payload type.");
+    VerifyKeyLength(key_len);
+    VerifyPayloadLength(pay_len);
     const auto* binary_key = ConvertToBinaryData(key);
     auto&& stack = SearchTargetNode(binary_key, key_len);
     auto [node, offset] = stack.back();
-    if (offset < key_len - 1) return kKeyNotExist;  // prefix mathing failed
+    if (offset < key_len - 1) return false;  // prefix matching failed
 
     if (offset < key_len) {
       // a node may have a payload in its record region
       const auto partial_key = binary_key[offset];
       auto* container = SearchContainer(node, partial_key);
-      if (!container) return kKeyNotExist;  // there is no the same key
+      if (!container) return false;  // there is no the same key
 
       // there is a duplicate key, so check it is a child node
-      if (!container->HasChild()) return container->UpdatePayloadIfExist(payload);
+      if (!container->HasChild()) {
+        const auto& cur = container->GetPayload();
+        if (!cur) return false;
+        CopyPayload(cur, old);
+        container->SetPayload(MergePayload(*cur, payload, merger));
+        return true;
+      }
       node = container->GetChild();  // check child's header
     }
 
     // a node may have a payload in its header
-    return node->UpdatePayloadIfExist(payload);
+    const auto& cur = node->GetPayload();
+    if (!cur) return false;
+    CopyPayload(cur, old);
+    node->SetPayload(MergePayload(*cur, payload, merger));
+    return true;
   }
 
   /**
-   * @brief The entity of a function for deleting records.
+   * @brief Delete a record using a given key.
    *
-   * @param key a target key to be deleted.
-   * @param key_len the length of a target key.
-   * @retval kSuccess if deleted.
-   * @retval kKeyNotExist otherwise.
+   * @param[in] key A target key.
+   * @param[in] key_len The length of a target key.
+   * @param[out] old A buffer for storing a deleted payload (ignored if nullptr).
+   * @retval true if the key exists (i.e., succeeded).
+   * @retval false otherwise.
+   * @throws std::invalid_argument if the key length is invalid.
    */
   auto
   Delete(  //
       const Key& key,
-      const size_t key_len = sizeof(Key))  //
-      -> ReturnCode
+      const size_t key_len,
+      PayloadBuf* const old = nullptr)  //
+      -> bool
   {
+    VerifyKeyLength(key_len);
     const auto* binary_key = ConvertToBinaryData(key);
     auto&& stack = SearchTargetNode(binary_key, key_len);
     auto [node, offset] = stack.back();
-    if (offset < key_len - 1) return kKeyNotExist;  // prefix mathing failed
+    if (offset < key_len - 1) return false;  // prefix matching failed
 
     if (offset < key_len) {
       // a node may have a payload in its record region
       const auto partial_key = binary_key[offset];
       auto* container = SearchContainer(node, partial_key);
-      if (!container) return kKeyNotExist;  // there is no the same key
+      if (!container) return false;  // there is no the same key
 
       // there is a duplicate key, so check existence
-      if (container->HasPayload()) {
+      if (CopyPayload(container->GetPayload(), old)) {
         // a payload has been embedded
         *container = Container{};
         node->AddDeletedCount(1);
         if (node->CanShrink()) {
           ShrinkNode(stack, binary_key);
         }
-        return kSuccess;
+        return true;
       }
-      if (!container->HasChild()) return kKeyNotExist;  // a payload has been deleted
-      node = container->GetChild();                     // check child's header
+      if (!container->HasChild()) return false;  // a payload has been deleted
+      node = container->GetChild();              // check child's header
     }
 
     // a node may have a payload in its header
-    return node->DeletePayloadIfExist();
+    if (!CopyPayload(node->GetPayload(), old)) return false;
+    node->DeletePayloadIfExist();
+    return true;
   }
 
  private:
+  /*##########################################################################*
+   * Internal utilities for public APIs
+   *##########################################################################*/
+
+  /**
+   * @brief Check whether a given key length is valid.
+   *
+   * Variable-length keys must have from one to `kMaxVarKeySize` bytes, and
+   * fixed-length keys must have just `sizeof(Key)` bytes.
+   *
+   * @param key_len The length of a target key.
+   * @throws std::invalid_argument if the key length is invalid.
+   */
+  static void
+  VerifyKeyLength(  //
+      const size_t key_len)
+  {
+    if constexpr (kIsVarKey) {
+      if (key_len == 0 || key_len > kMaxVarKeySize) [[unlikely]] {
+        throw std::invalid_argument{"The key length must be in [1, kMaxVarKeySize]."};
+      }
+    } else {
+      if (key_len != sizeof(Key)) [[unlikely]] {
+        throw std::invalid_argument{"The key length must be equal to sizeof(Key)."};
+      }
+    }
+  }
+
+  /**
+   * @brief Check whether a given payload length is valid.
+   *
+   * @param pay_len The length of a target payload.
+   * @throws std::invalid_argument if the payload length is not `sizeof(Payload)`.
+   */
+  static void
+  VerifyPayloadLength(  //
+      const size_t pay_len)
+  {
+    if (pay_len != sizeof(Payload)) [[unlikely]] {
+      throw std::invalid_argument{"The payload length must be equal to sizeof(Payload)."};
+    }
+  }
+
+  /**
+   * @brief Check whether given scan keys have valid lengths.
+   *
+   * @param begin_key A begin key of a range scan (if exist).
+   * @param end_key An end key of a range scan (if exist).
+   * @throws std::invalid_argument if the length of a given key is invalid.
+   */
+  static void
+  VerifyScanKeys(  //
+      const ScanKey& begin_key,
+      const ScanKey& end_key)
+  {
+    if (begin_key) {
+      VerifyKeyLength(std::get<1>(*begin_key));
+    }
+    if (end_key) {
+      VerifyKeyLength(std::get<1>(*end_key));
+    }
+  }
+
+  /**
+   * @brief Copy a given payload into a buffer if it exists.
+   *
+   * @param[in] payload A target payload if exist.
+   * @param[out] out A buffer for storing the payload (ignored if nullptr).
+   * @retval true if the payload exists.
+   * @retval false otherwise.
+   */
+  static auto
+  CopyPayload(  //
+      const std::optional<Payload>& payload,
+      PayloadBuf* const out)  //
+      -> bool
+  {
+    if (!payload) return false;
+    if (out) {
+      std::memcpy(out->data, &(*payload), sizeof(Payload));
+      out->len = sizeof(Payload);
+    }
+    return true;
+  }
+
+  /**
+   * @param cur The current payload.
+   * @param payload A given payload.
+   * @param merger A function for merging payloads.
+   * @return A merged payload if `merger` is given, `payload` otherwise.
+   */
+  static auto
+  MergePayload(  //
+      const Payload& cur,
+      const Payload& payload,
+      Merger<Payload, Payload> merger)  //
+      -> Payload
+  {
+    if (!merger) return payload;
+
+    Payload merged{};
+    merger(&cur, sizeof(Payload), &payload, sizeof(Payload), &merged);
+    return merged;
+  }
+
   /*##########################################################################*
    * Internal wrapper functions for each node type
    *##########################################################################*/
