@@ -859,6 +859,173 @@ TYPED_TEST(ArtFixture, BackwardScansSkipDeletedRecords)
 }
 
 /*############################################################################*
+ * Test definitions: bulkload
+ *############################################################################*/
+
+TYPED_TEST(ArtFixture, BulkloadedFixedKeysBehaveAsWrittenOnes)
+{
+  using Entry = std::tuple<uint64_t, TypeParam>;
+
+  // sequential keys and sparse keys (including those with long common prefixes)
+  std::vector<std::vector<uint64_t>> key_sets{{}, {}};
+  for (uint64_t i = 0; i < kRecNum; ++i) {
+    key_sets[0].emplace_back(i);
+    key_sets[1].emplace_back(i * 0x0101010101UL);
+  }
+  for (const auto cap : kNodeCapacities) {
+    key_sets.emplace_back(TestFixture::MakePartialKeys(cap));
+  }
+
+  for (const auto thread_num : {1UL, 4UL}) {
+    for (const auto& keys : key_sets) {
+      std::vector<Entry> entries{};
+      typename TestFixture::FixIndex written{};
+      for (const auto key : keys) {
+        entries.emplace_back(key, TestFixture::MakePayload(key));
+        written.Write(key, TestFixture::MakePayload(key));
+      }
+      typename TestFixture::FixIndex index{};
+      index.Bulkload(entries, thread_num);
+
+      for (const auto key : keys) {
+        ASSERT_EQ(index.Read(key), TestFixture::MakePayload(key));
+      }
+      ASSERT_EQ(TestFixture::ScanAll(index), TestFixture::ScanAll(written));
+      ASSERT_EQ(TestFixture::ScanAllBackward(index), TestFixture::ScanAllBackward(written));
+
+      // the bulkloaded tree can be modified as usual
+      typename TestFixture::FixIndex empty{};
+      for (const auto key : keys) {
+        ASSERT_EQ(index.Delete(key), TestFixture::MakePayload(key));
+      }
+      ASSERT_TRUE(TestFixture::ScanAll(index).empty());
+      ASSERT_EQ(index.MemoryUsage(), empty.MemoryUsage());
+    }
+  }
+}
+
+TYPED_TEST(ArtFixture, BulkloadedPrefixKeysBehaveAsWrittenOnes)
+{
+  using Entry = std::tuple<char*, TypeParam, size_t>;
+
+  // keys with long common prefixes and keys that are prefixes of other keys
+  constexpr size_t kLen = 20;
+  std::map<std::string, uint64_t> expected{};
+  const auto& base = TestFixture::MakeKey(kLen, 'm');
+  for (size_t i = 0; i < kLen; ++i) {
+    for (const auto c : {'l', 'n'}) {
+      auto key = base;
+      key[i] = c;
+      expected.emplace(std::move(key), expected.size());
+    }
+    expected.emplace(base.substr(0, i + 1), expected.size());
+  }
+
+  for (const auto thread_num : {1UL, 4UL}) {
+    std::vector<std::string> keys{};
+    std::vector<Entry> entries{};
+    keys.reserve(expected.size());
+    entries.reserve(expected.size());
+    for (const auto& [key, val] : expected) {
+      keys.emplace_back(key);
+    }
+    for (size_t i = 0; i < keys.size(); ++i) {
+      entries.emplace_back(keys[i].data(), TestFixture::MakePayload(expected[keys[i]]),
+                           keys[i].size());
+    }
+    typename TestFixture::VarIndex index{};
+    index.Bulkload(entries, thread_num);
+
+    for (const auto& [key, val] : expected) {
+      ASSERT_EQ(TestFixture::Read(index, key), TestFixture::MakePayload(val));
+    }
+    ASSERT_EQ(TestFixture::ScanAll(index), TestFixture::ToRecords(expected));
+
+    // insert keys that split compressed prefixes, and then delete all the keys
+    auto split_key = base.substr(0, 3) + "x";
+    TestFixture::Write(index, split_key, 0);
+    EXPECT_EQ(TestFixture::Read(index, split_key), TestFixture::MakePayload(0));
+    EXPECT_TRUE(TestFixture::Delete(index, split_key));
+    for (const auto& [key, val] : expected) {
+      ASSERT_EQ(TestFixture::Delete(index, key), TestFixture::MakePayload(val));
+    }
+    ASSERT_TRUE(TestFixture::ScanAll(index).empty());
+  }
+}
+
+TYPED_TEST(ArtFixture, InvalidBulkloadThrowsExceptions)
+{
+  using Entry = std::tuple<uint64_t, TypeParam>;
+  const auto& payload = TestFixture::MakePayload(0);
+  typename TestFixture::FixIndex index{};
+
+  // the entries must be sorted without duplicates
+  const std::vector<Entry> unsorted = {{2, payload}, {1, payload}};
+  EXPECT_THROW(index.Bulkload(unsorted), std::invalid_argument);
+  const std::vector<Entry> duplicated = {{1, payload}, {1, payload}};
+  EXPECT_THROW(index.Bulkload(duplicated), std::invalid_argument);
+  EXPECT_TRUE(TestFixture::ScanAll(index).empty());
+
+  // the index must be empty
+  const std::vector<Entry> entries = {{1, payload}, {2, payload}};
+  index.Bulkload(entries);
+  EXPECT_EQ(TestFixture::ScanAll(index).size(), entries.size());
+  EXPECT_THROW(index.Bulkload(entries), std::logic_error);
+}
+
+TEST(ArtBulkloadTest, KeysOverMultipleChunksCanBeBulkloaded)
+{
+  // keys over several megabytes (i.e., over multiple key chunks)
+  constexpr size_t kKeyLen = kMaxVarKeySize;
+  constexpr size_t kKeyNum = (4UL << 20UL) / kKeyLen;
+  static_assert(kKeyLen >= 8);
+  using Entry = std::tuple<char*, uint64_t, size_t>;
+  std::vector<std::string> keys{};
+  keys.reserve(kKeyNum);
+  for (size_t i = 0; i < kKeyNum; ++i) {
+    auto&& key = keys.emplace_back(kKeyLen, 'k');
+    for (size_t j = 1, val = i; j < 8; ++j, val /= 10) {  // zero-padded seven digits
+      key[kKeyLen - j] = static_cast<char>('0' + (val % 10));
+    }
+  }
+
+  for (const auto thread_num : {1UL, 4UL}) {
+    std::vector<Entry> entries{};
+    entries.reserve(kKeyNum);
+    for (size_t i = 0; i < kKeyNum; ++i) {
+      entries.emplace_back(keys[i].data(), i, kKeyLen);
+    }
+    ArtFixLen<char*, uint64_t> index{};
+    index.Bulkload(entries, thread_num);
+    for (size_t i = 0; i < kKeyNum; ++i) {
+      ASSERT_EQ(index.Read(keys[i].data(), kKeyLen), i);
+    }
+  }
+}
+
+TEST(ArtBulkloadTest, VariableLengthPayloadsCanBeBulkloaded)
+{
+  using Entry = std::tuple<uint64_t, std::byte*, size_t, size_t>;
+  std::vector<std::vector<std::byte>> payloads{};
+  std::vector<Entry> entries{};
+  for (uint64_t key = 0; key < kRecNum; ++key) {
+    auto& payload = payloads.emplace_back(key % kMaxVarPaySize, static_cast<std::byte>(key));
+    entries.emplace_back(key, payload.data(), sizeof(uint64_t), payload.size());
+  }
+  Art<uint64_t, std::byte*> index{};
+  index.Bulkload(entries);
+
+  typename Art<uint64_t, std::byte*>::PayloadBuf buf{};
+  for (uint64_t key = 0; key < kRecNum; ++key) {
+    ASSERT_TRUE(index.Read(key, sizeof(uint64_t), &buf));
+    ASSERT_EQ(buf.len, payloads[key].size());
+    if (buf.len > 0) {  // empty vectors may not have valid addresses
+      EXPECT_EQ(std::memcmp(&(buf.data[0]), payloads[key].data(), buf.len), 0);
+    }
+  }
+}
+
+/*############################################################################*
  * Test definitions: key lengths
  *############################################################################*/
 

@@ -91,6 +91,8 @@
     "alignas",
     "ARTful",
     "bugprone",
+    "Bulkload",
+    "Bulkloading",
     "cmpeq",
     "Constexpr",
     "cppcoreguidelines",

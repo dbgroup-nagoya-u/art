@@ -112,17 +112,19 @@ class NodeHeader
   }
 
   /**
-   * @brief Create a Node4 header with a given prefix.
+   * @brief Create a node header with a given prefix.
    *
+   * @param type The type of a node.
    * @param key An original key.
    * @param offset An offset to a prefix.
    * @param match_len The length of a prefix.
    */
   NodeHeader(  //
+      const NodeType type,
       const uint8_t* key,
       const size_t offset,
       const size_t match_len)
-      : node_type_{kNode4}
+      : node_type_{type}
       , is_removed_{0}
       , record_count_{0}
       , deleted_count_{0}

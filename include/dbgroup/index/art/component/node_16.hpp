@@ -95,6 +95,24 @@ class Node16 : public NodeHeader<Payload>
   Node16() = default;
 
   /**
+   * @brief Create a node with a given prefix.
+   *
+   * @param key The original key.
+   * @param offset An offset to a key prefix.
+   * @param match_len The length of a key prefix.
+   */
+  Node16(  //
+      const uint8_t* key,
+      const size_t offset,
+      const size_t match_len)
+      : Node{kNode16, key, offset, match_len}
+      , keys_{}
+      , payload_flags_{}
+      , containers_{}
+  {
+  }
+
+  /**
    * @brief Create an expanded/shrunk node with a capacity of 16.
    *
    * @tparam Orig A class of original nodes (i.e., Node4 or Node48).

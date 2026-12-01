@@ -100,7 +100,7 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload>
       const uint8_t* key,
       const size_t offset,
       const size_t match_len)
-      : Node{key, offset, match_len}
+      : Node{kNode4, key, offset, match_len}
       , keys_{}
       , payload_flags_{}
       , containers_{}

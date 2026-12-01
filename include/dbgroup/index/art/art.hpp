@@ -18,11 +18,15 @@
 #define ART_DBGROUP_INDEX_ART_ART_HPP_
 
 // C++ standard libraries
+#include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <stdexcept>
+#include <thread>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -510,6 +514,45 @@ class Art
   /*##########################################################################*
    * Public utilities
    *##########################################################################*/
+
+  /**
+   * @brief Bulkload specified key/payload pairs.
+   *
+   * This function constructs a tree from sorted entries in a top-down manner,
+   * so the entries must be unique and sorted in ascending order.
+   *
+   * @tparam Entry A container of a key/payload pair.
+   * @param entries All entries for bulkload.
+   * @param thread_num The number of threads used for bulkload.
+   * @param leaf_fill Ignored (only for compatibility with other indexes).
+   * @param inner_fill Ignored (only for compatibility with other indexes).
+   * @throws std::invalid_argument if the entries have invalid key/payload
+   * lengths or are not sorted without duplicates.
+   * @throws std::logic_error if this index is not empty.
+   * @note For variable-length payloads, each entry must be a tuple of a key, a
+   * payload, the length of the key, and the length of the payload. If an
+   * exception is thrown, this index remains empty.
+   */
+  template <class Entry>
+  void
+  Bulkload(  //
+      const std::vector<Entry>& entries,
+      const size_t thread_num = 1,
+      [[maybe_unused]] const double leaf_fill = 1.0,
+      [[maybe_unused]] const double inner_fill = 1.0)
+  {
+    static_assert(  //
+        !IsVarLenData<Payload>() || std::tuple_size_v<Entry> == 4,
+        "Bulkload entries for variable-length payloads must include their lengths.");
+    VerifyEmptiness();
+    if (entries.empty()) return;
+
+    // copy binary keys because ConvertToBinaryData may reuse its buffer
+    auto&& keys = CopyBinaryKeys(entries);
+    auto* root = BuildRecords(entries, keys, 0, entries.size(), 0, 0, thread_num);
+    Node::Delete(root_);
+    root_ = root;
+  }
 
   /**
    * @retval 1st: The actual usage of this index.
@@ -1389,6 +1432,182 @@ class Art
   static constexpr size_t kMaxPaySize = component::MaxPaySize<Payload>();
 
   /*##########################################################################*
+   * Internal classes
+   *##########################################################################*/
+
+  /**
+   * @brief A class for retaining the binary representations of keys.
+   *
+   * This class stores keys in a list of chunks, so it does not reallocate
+   * existing keys. Each chunk is released when all of its keys are consumed
+   * (see `Release`), which bounds the total memory usage during bulkloading.
+   */
+  class BinaryKeys
+  {
+   public:
+    /*########################################################################*
+     * Public constructors and assignment operators
+     *########################################################################*/
+
+    /**
+     * @brief Create an empty container.
+     *
+     * @param key_num The expected number of keys.
+     */
+    explicit BinaryKeys(  //
+        const size_t key_num)
+    {
+      addrs_.reserve(key_num);
+      lens_.reserve(key_num);
+    }
+
+    /*########################################################################*
+     * Public APIs
+     *########################################################################*/
+
+    /**
+     * @brief Copy a given binary key into this container.
+     *
+     * @param key A binary key.
+     * @param key_len The length of the key.
+     */
+    void
+    Append(  //
+        const uint8_t* key,
+        const size_t key_len)
+    {
+      if (chunks_.empty() || chunk_used_ + key_len > kChunkSize) {
+        // a key must not span chunks, so prepare a new chunk
+        auto& chunk = chunks_.emplace_back(std::make_unique<Chunk>());
+        chunk->data = std::make_unique_for_overwrite<uint8_t[]>(kChunkSize);
+        chunk->first_key = addrs_.size();
+        chunk_used_ = 0;
+      }
+
+      auto& chunk = *chunks_.back();
+      auto* addr = &(chunk.data[chunk_used_]);
+      std::memcpy(addr, key, key_len);
+      chunk_used_ += key_len;
+      chunk.remaining.fetch_add(1, std::memory_order_relaxed);
+      addrs_.emplace_back(addr);
+      lens_.emplace_back(static_cast<uint16_t>(key_len));
+    }
+
+    /**
+     * @brief Mark a given key as consumed.
+     *
+     * If all the keys in a chunk are consumed, the chunk is released.
+     *
+     * @param pos The position of a key.
+     * @note This function is thread-safe, but a consumed key must not be
+     * accessed anymore.
+     */
+    void
+    Release(  //
+        const size_t pos)
+    {
+      // find the last chunk whose first key precedes the given position
+      auto&& iter = std::upper_bound(
+          chunks_.begin(), chunks_.end(), pos,
+          [](const size_t p, const std::unique_ptr<Chunk>& c) { return p < c->first_key; });
+      auto& chunk = **std::prev(iter);
+      if (chunk.remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+        chunk.data.reset();
+      }
+    }
+
+    /**
+     * @param pos The position of a key.
+     * @return The binary key at the position.
+     */
+    [[nodiscard]]
+    auto
+    Get(                         //
+        const size_t pos) const  //
+        -> const uint8_t*
+    {
+      return addrs_[pos];
+    }
+
+    /**
+     * @param pos The position of a key.
+     * @return The length of the key at the position.
+     */
+    [[nodiscard]]
+    auto
+    GetLength(                   //
+        const size_t pos) const  //
+        -> size_t
+    {
+      return lens_[pos];
+    }
+
+    /**
+     * @param lhs The position of a key.
+     * @param rhs The position of another key.
+     * @retval true if the left key is less than the right one.
+     * @retval false otherwise.
+     */
+    [[nodiscard]]
+    auto
+    IsLess(  //
+        const size_t lhs,
+        const size_t rhs) const  //
+        -> bool
+    {
+      const auto l_len = GetLength(lhs);
+      const auto r_len = GetLength(rhs);
+      const auto cmp = std::memcmp(Get(lhs), Get(rhs), std::min(l_len, r_len));
+      return cmp < 0 || (cmp == 0 && l_len < r_len);
+    }
+
+   private:
+    /*########################################################################*
+     * Internal classes
+     *########################################################################*/
+
+    /**
+     * @brief A chunk for retaining consecutive keys.
+     *
+     */
+    struct Chunk {
+      /// @brief A buffer for keys.
+      std::unique_ptr<uint8_t[]> data;
+
+      /// @brief The position of the first key in this chunk.
+      size_t first_key;
+
+      /// @brief The number of keys that are not consumed yet.
+      std::atomic_size_t remaining;
+    };
+
+    /*########################################################################*
+     * Internal constants
+     *########################################################################*/
+
+    /// @brief The size of each chunk (i.e., 1 MiB).
+    /// @note Keys are much smaller than chunks (see the static assertion on
+    /// `kMaxKeySize`), so each key fits into one chunk.
+    static constexpr size_t kChunkSize = 1UL << 20UL;
+
+    /*########################################################################*
+     * Internal member variables
+     *########################################################################*/
+
+    /// @brief Chunks for retaining keys.
+    std::vector<std::unique_ptr<Chunk>> chunks_{};
+
+    /// @brief The used size of the last chunk.
+    size_t chunk_used_{};
+
+    /// @brief The addresses of keys.
+    std::vector<const uint8_t*> addrs_{};
+
+    /// @brief The lengths of keys.
+    std::vector<uint16_t> lens_{};
+  };
+
+  /*##########################################################################*
    * Internal utility functions
    *##########################################################################*/
 
@@ -1690,8 +1909,235 @@ class Art
   }
 
   /*##########################################################################*
+   * Internal utilities for bulkload
+   *##########################################################################*/
+
+  /**
+   * @brief Copy the binary representations of the keys in given entries.
+   *
+   * @tparam Entry A container of a key/payload pair.
+   * @param entries All entries for bulkload.
+   * @return The binary keys of the entries.
+   * @throws std::invalid_argument if the entries have invalid key/payload
+   * lengths or are not sorted without duplicates.
+   */
+  template <class Entry>
+  static auto
+  CopyBinaryKeys(                         //
+      const std::vector<Entry>& entries)  //
+      -> BinaryKeys
+  {
+    BinaryKeys keys{entries.size()};
+    for (size_t i = 0; i < entries.size(); ++i) {
+      const auto& [key, payload, key_len, pay_len] = ParseEntry(entries[i]);
+      VerifyKeyLength(key_len);
+      VerifyPayloadLength(pay_len);
+      keys.Append(ConvertToBinaryData(key), key_len);
+      if (i > 0 && !keys.IsLess(i - 1, i)) [[unlikely]] {
+        throw std::invalid_argument{"Bulkload entries must be sorted without duplicates."};
+      }
+    }
+    return keys;
+  }
+
+  /**
+   * @brief Construct a subtree for given sorted entries.
+   *
+   * @tparam Entry A container of a key/payload pair.
+   * @param entries All entries for bulkload.
+   * @param keys The binary keys of the entries.
+   * @param begin The begin position of target entries.
+   * @param end The end position of target entries.
+   * @param depth The length of the key bytes shared by the target entries.
+   * @return The root node of the constructed subtree.
+   */
+  template <class Entry>
+  static auto
+  BuildNode(  //
+      const std::vector<Entry>& entries,
+      BinaryKeys& keys,
+      size_t begin,
+      const size_t end,
+      const size_t depth)  //
+      -> Node*
+  {
+    // a key that ends at the parent's partial key is embedded in the header
+    const auto has_header = keys.GetLength(begin) == depth;
+    const auto header_pos = begin;
+    if (has_header) {
+      ++begin;
+    }
+
+    // compute the prefix shared by the remaining keys (since the keys are
+    // sorted, the first one is the shortest if it is a prefix of the others)
+    const auto* first = keys.Get(begin);
+    const auto* last = keys.Get(end - 1);
+    const auto max_len = std::min(keys.GetLength(begin) - depth - 1,  // keep a partial key
+                                  keys.GetLength(end - 1) - depth);
+    size_t len = 0;
+    while (len < max_len && first[depth + len] == last[depth + len]) {
+      ++len;
+    }
+
+    Node* node{};
+    if (len > component::kMaxPrefixLen) {
+      // the prefix is too long, so create a chain of nodes (note that the keys
+      // must be read before building a subtree because it consumes them)
+      const auto pos = depth + component::kMaxPrefixLen;
+      const auto partial_key = first[pos];
+      auto* top = new Node4{first, depth, component::kMaxPrefixLen};
+      top->InsertRecord(partial_key, BuildNode(entries, keys, begin, end, pos + 1));
+      node = top;
+    } else {
+      node = BuildRecords(entries, keys, begin, end, depth, len);
+    }
+
+    if (has_header) {
+      node->GetPayloadRef().Move(MakePayloadRecord(entries, keys, header_pos));
+    }
+    return node;
+  }
+
+  /**
+   * @brief Construct a node and the subtrees of its records.
+   *
+   * @tparam Entry A container of a key/payload pair.
+   * @param entries All entries for bulkload.
+   * @param keys The binary keys of the entries.
+   * @param begin The begin position of target entries.
+   * @param end The end position of target entries.
+   * @param depth The begin position of the prefix of a node.
+   * @param prefix_len The length of the prefix.
+   * @param thread_num The number of threads for constructing subtrees.
+   * @return The constructed node.
+   */
+  template <class Entry>
+  static auto
+  BuildRecords(  //
+      const std::vector<Entry>& entries,
+      BinaryKeys& keys,
+      const size_t begin,
+      const size_t end,
+      const size_t depth,
+      const size_t prefix_len,
+      const size_t thread_num = 1)  //
+      -> Node*
+  {
+    // group the entries by their partial keys
+    const auto pos = depth + prefix_len;
+    std::vector<std::tuple<uint8_t, size_t, size_t>> groups{};
+    for (size_t i = begin; i < end; ++i) {
+      const auto partial_key = keys.Get(i)[pos];
+      if (i == begin || partial_key != std::get<0>(groups.back())) {
+        groups.emplace_back(partial_key, i, i + 1);
+      } else {
+        std::get<2>(groups.back()) = i + 1;
+      }
+    }
+
+    // create a node before building subtrees because they consume keys
+    auto* node = CreateNode(groups.size(), keys.Get(begin), depth, prefix_len);
+
+    // construct records (in parallel if required)
+    std::vector<Node*> children(groups.size(), nullptr);
+    std::vector<Record> records(groups.size());
+    auto build = [&](const size_t id, const size_t step) {
+      for (size_t i = id; i < groups.size(); i += step) {
+        const auto [partial_key, g_begin, g_end] = groups[i];
+        if (g_end - g_begin == 1 && keys.GetLength(g_begin) == pos + 1) {
+          records[i] = MakePayloadRecord(entries, keys, g_begin);
+        } else {
+          children[i] = BuildNode(entries, keys, g_begin, g_end, pos + 1);
+        }
+      }
+    };
+    if (thread_num <= 1 || groups.size() <= 1) {
+      build(0, 1);
+    } else {
+      const auto worker_num = std::min(thread_num, groups.size());
+      std::vector<std::thread> workers{};
+      workers.reserve(worker_num);
+      for (size_t id = 0; id < worker_num; ++id) {
+        workers.emplace_back(build, id, worker_num);
+      }
+      for (auto&& worker : workers) {
+        worker.join();
+      }
+    }
+
+    // insert the records into the node
+    for (size_t i = 0; i < groups.size(); ++i) {
+      const auto partial_key = std::get<0>(groups[i]);
+      if (children[i]) {
+        node->InsertRecord(partial_key, children[i]);
+      } else {
+        node->InsertRecord(partial_key, records[i]);
+      }
+    }
+    return node;
+  }
+
+  /**
+   * @brief Create an empty node that can retain a given number of records.
+   *
+   * @param rec_num The number of records to be inserted.
+   * @param key A key that includes a prefix.
+   * @param offset An offset to the prefix.
+   * @param prefix_len The length of the prefix.
+   * @return The created node.
+   */
+  static auto
+  CreateNode(  //
+      const size_t rec_num,
+      const uint8_t* key,
+      const size_t offset,
+      const size_t prefix_len)  //
+      -> Node*
+  {
+    if (rec_num <= component::k4) return new Node4{key, offset, prefix_len};
+    if (rec_num <= component::k16) return new Node16{key, offset, prefix_len};
+    if (rec_num <= component::k48) return new Node48{key, offset, prefix_len};
+    return new Node256{key, offset, prefix_len};
+  }
+
+  /**
+   * @brief Create a payload record from a given entry and consume its key.
+   *
+   * @tparam Entry A container of a key/payload pair.
+   * @param entries All entries for bulkload.
+   * @param keys The binary keys of the entries.
+   * @param pos The position of a target entry.
+   * @return A record that owns the payload of the entry.
+   */
+  template <class Entry>
+  static auto
+  MakePayloadRecord(  //
+      const std::vector<Entry>& entries,
+      BinaryKeys& keys,
+      const size_t pos)  //
+      -> Record
+  {
+    keys.Release(pos);
+    const auto& [key, payload, key_len, pay_len] = ParseEntry(entries[pos]);
+    return Record::FromPayload(GetSrcAddr(payload), pay_len);
+  }
+
+  /*##########################################################################*
    * Internal verifiers
    *##########################################################################*/
+
+  /**
+   * @brief Check whether this index is empty.
+   *
+   * @throws std::logic_error if this index has any records.
+   */
+  void
+  VerifyEmptiness() const
+  {
+    if (root_->GetLiveRecordCount() > 0) [[unlikely]] {
+      throw std::logic_error{"Bulkloading requires an empty index."};
+    }
+  }
 
   /**
    * @brief Check whether a given key length is valid.
