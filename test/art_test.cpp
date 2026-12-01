@@ -385,6 +385,34 @@ TYPED_TEST(ArtFixture, InsertUpdateDeleteHandlePrefixKeys)
   EXPECT_EQ(TestFixture::Read(index, long_key), TestFixture::MakePayload(0));
 }
 
+TYPED_TEST(ArtFixture, UpsertReturnsWhetherKeysExist)
+{
+  typename TestFixture::VarIndex index{};
+  auto short_key = TestFixture::MakeKey(10);
+  auto long_key = TestFixture::MakeKey(20);
+  auto upsert = [&](std::string& key, const uint64_t val) {
+    return index.Upsert(key.data(), TestFixture::MakePayload(val), key.size());
+  };
+
+  // new records (including one in a header) are inserted
+  EXPECT_FALSE(upsert(long_key, 1));
+  EXPECT_FALSE(upsert(short_key, 2));
+
+  // existing records are updated, and their previous payloads are returned
+  EXPECT_EQ(upsert(long_key, 3), TestFixture::MakePayload(1));
+  EXPECT_EQ(upsert(short_key, 4), TestFixture::MakePayload(2));
+  EXPECT_EQ(TestFixture::Read(index, long_key), TestFixture::MakePayload(3));
+  EXPECT_EQ(TestFixture::Read(index, short_key), TestFixture::MakePayload(4));
+
+  // deleted records are reused
+  EXPECT_TRUE(TestFixture::Delete(index, long_key));
+  EXPECT_TRUE(TestFixture::Delete(index, short_key));
+  EXPECT_FALSE(upsert(long_key, 5));
+  EXPECT_FALSE(upsert(short_key, 6));
+  EXPECT_EQ(TestFixture::Read(index, long_key), TestFixture::MakePayload(5));
+  EXPECT_EQ(TestFixture::Read(index, short_key), TestFixture::MakePayload(6));
+}
+
 TYPED_TEST(ArtFixture, ScanReturnsPrefixKeysInOrder)
 {
   constexpr size_t kMaxLen = 20;
@@ -877,6 +905,21 @@ TEST_F(VarPayloadFixture, MergersCanChangePayloadLengths)
   auto delta = MakePayload(5, 3);
   index_.Write(key.data(), key.size(), base.data(), base.size());
   index_.Write(key.data(), key.size(), delta.data(), delta.size(), &AppendMerger);
+  EXPECT_EQ(Read(key), MakePayload(8, 0));
+}
+
+TEST_F(VarPayloadFixture, UpsertWithMergersReturnsPreviousPayloads)
+{
+  std::string key = "key";
+  auto base = MakePayload(3, 0);
+  auto delta = MakePayload(5, 3);
+  PayloadBuf old{};
+  EXPECT_FALSE(
+      index_.Upsert(key.data(), key.size(), base.data(), base.size(), &old, &AppendMerger));
+  EXPECT_TRUE(
+      index_.Upsert(key.data(), key.size(), delta.data(), delta.size(), &old, &AppendMerger));
+  ASSERT_EQ(old.len, base.size());
+  EXPECT_EQ(std::memcmp(&(old.data[0]), base.data(), base.size()), 0);
   EXPECT_EQ(Read(key), MakePayload(8, 0));
 }
 

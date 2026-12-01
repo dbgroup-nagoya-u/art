@@ -198,6 +198,7 @@ class Art
    * @param pay_len The length of a target payload.
    * @param merger A function for merging payloads.
    * @throws std::invalid_argument if the key or payload length is invalid.
+   * @note This function is the alias of `Upsert`.
    */
   void
   Write(  //
@@ -206,6 +207,33 @@ class Art
       const Payload& payload,
       const size_t pay_len,
       Merger<Payload, Payload> merger = nullptr)
+  {
+    Upsert(key, key_len, payload, pay_len, nullptr, merger);
+  }
+
+  /**
+   * @brief Upsert (update or insert) a given key/payload pair.
+   *
+   * @param[in] key A target key.
+   * @param[in] key_len The length of a target key.
+   * @param[in] payload A target payload.
+   * @param[in] pay_len The length of a target payload.
+   * @param[out] old A buffer for storing a previous payload (ignored if
+   * nullptr).
+   * @param[in] merger A function for merging payloads.
+   * @retval true if an existing record is updated.
+   * @retval false if a new record is inserted.
+   * @throws std::invalid_argument if the key or payload length is invalid.
+   */
+  auto
+  Upsert(  //
+      const Key& key,
+      const size_t key_len,
+      const Payload& payload,
+      const size_t pay_len,
+      PayloadBuf* const old = nullptr,
+      Merger<Payload, Payload> merger = nullptr)  //
+      -> bool
   {
     VerifyKeyLength(key_len);
     VerifyPayloadLength(pay_len);
@@ -216,7 +244,7 @@ class Art
     if (offset < key_len - 1 || offset < node->GetLevel()) {
       // prefix matching failed
       InsertNewNodes(stack, binary_key, key_len, Record::FromPayload(src, pay_len));
-      return;
+      return false;
     }
 
     if (offset < key_len) {
@@ -230,22 +258,31 @@ class Art
           node = ExpandNode(stack, binary_key);
         }
         node->InsertRecord(partial_key, Record::FromPayload(src, pay_len));
-        return;
+        return false;
       }
 
       // there is a duplicate key, so check it is a child node
       if (!record.HasChild()) {
-        if (!record.HasPayload()) {
-          node->AddDeletedCount(-1);  // a record has been deleted, so reuse it
+        if (record.HasPayload()) {
+          StorePayload(record, src, pay_len, old, merger);
+          return true;
         }
-        StorePayload(record, src, pay_len, merger);
-        return;
+        // a record has been deleted, so reuse it
+        node->AddDeletedCount(-1);
+        record.SetPayload(src, pay_len);
+        return false;
       }
       node = record.GetChild();  // check child's header
     }
 
     // a node may have a payload in its header
-    StorePayload(node->GetPayloadRef(), src, pay_len, merger);
+    auto&& header = node->GetPayloadRef();
+    if (header.HasPayload()) {
+      StorePayload(header, src, pay_len, old, merger);
+      return true;
+    }
+    header.SetPayload(src, pay_len);
+    return false;
   }
 
   /**
@@ -359,8 +396,8 @@ class Art
 
       // there is a duplicate key, so check it is a child node
       if (!record.HasChild()) {
-        if (!CopyPayload(record, old)) return false;
-        StorePayload<T>(record, GetSrcAddr(payload), pay_len, merger);
+        if (!record.HasPayload()) return false;
+        StorePayload<T>(record, GetSrcAddr(payload), pay_len, old, merger);
         return true;
       }
       node = record.GetChild();  // check child's header
@@ -368,8 +405,8 @@ class Art
 
     // a node may have a payload in its header
     auto&& header = node->GetPayloadRef();
-    if (!CopyPayload(header, old)) return false;
-    StorePayload<T>(header, GetSrcAddr(payload), pay_len, merger);
+    if (!header.HasPayload()) return false;
+    StorePayload<T>(header, GetSrcAddr(payload), pay_len, old, merger);
     return true;
   }
 
@@ -951,16 +988,18 @@ class Art
   }
 
   /**
-   * @brief Store a given payload into a record.
+   * @brief Overwrite the payload in a record with a given payload.
    *
-   * If `merger` is given and the record has a payload, this function stores a
-   * merged payload instead.
+   * If `merger` is given, this function stores a merged payload instead. The
+   * current payload is copied into `old` only once and reused for merging.
    *
    * @tparam T A delta-payload class (`Payload` or `Delta`).
-   * @param record A target record.
-   * @param payload The address of a given payload or delta.
-   * @param pay_len The length of the given payload or delta.
-   * @param merger A function for merging payloads.
+   * @param[in] record A target record that contains a payload.
+   * @param[in] payload The address of a given payload or delta.
+   * @param[in] pay_len The length of the given payload or delta.
+   * @param[out] old A buffer for storing the previous payload (ignored if
+   * nullptr).
+   * @param[in] merger A function for merging payloads.
    * @note A delta (i.e., `T` is not `Payload`) requires `merger`.
    */
   template <class T = Payload>
@@ -969,19 +1008,26 @@ class Art
       RecordRef record,
       const void* payload,
       const size_t pay_len,
+      PayloadBuf* const old,
       Merger<Payload, T> merger)
   {
-    if (!merger || !record.HasPayload()) {
+    assert(record.HasPayload());
+    if (!merger) {
       assert((std::is_same_v<T, Payload>));  // a delta requires a merger
+      CopyPayload(record, old);
       record.SetPayload(payload, pay_len);
       return;
     }
 
     // copy the current payload to pass an aligned object to the merger
-    alignas(PayWOPtr) std::byte cur[kMaxPaySize];
+    alignas(PayWOPtr) std::byte buf[kMaxPaySize];
     alignas(PayWOPtr) std::byte merged[kMaxPaySize];
-    const auto cur_len = record.CopyPayload(&(cur[0]));
-    const auto merged_len = merger(reinterpret_cast<const PayWOPtr*>(&(cur[0])), cur_len,
+    auto* cur = old ? &(old->data[0]) : &(buf[0]);
+    const auto cur_len = record.CopyPayload(cur);
+    if (old) {
+      old->len = cur_len;
+    }
+    const auto merged_len = merger(reinterpret_cast<const PayWOPtr*>(cur), cur_len,
                                    static_cast<const WOPtr<T>*>(payload), pay_len,
                                    reinterpret_cast<PayWOPtr*>(&(merged[0])));
     assert(merged_len <= kMaxPaySize);
