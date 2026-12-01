@@ -45,9 +45,8 @@ class Node256;
  * @tparam Payload a payload class to be retained.
  */
 template <class Payload>
-class Node48
+class Node48 : public NodeHeader<Payload>
 {
- public:
   /*##########################################################################*
    * Type aliases
    *##########################################################################*/
@@ -56,8 +55,13 @@ class Node48
   using Node = NodeHeader<Payload>;
   using Node16_t = Node16<Payload>;
   using Node256_t = Node256<Payload>;
-  using Header = Node;
 
+  // header members used in this class
+  using Node::AddRecordCount;
+  using Node::GetRecordCount;
+  using Node::HasCapacity;
+
+ public:
   /*##########################################################################*
    * Public internal classes
    *##########################################################################*/
@@ -232,7 +236,7 @@ class Node48
   template <class Node16Or256>
   explicit Node48(  //
       const Node16Or256* orig_node)
-      : header_{kNode48, reinterpret_cast<const Header*>(orig_node)}
+      : Node{kNode48, orig_node}
   {
     std::memset(indexes_, -1, k256);
     for (auto [key, payload] : *orig_node) {
@@ -265,7 +269,7 @@ class Node48
   Expand()  //
       -> Node*
   {
-    return reinterpret_cast<Node*>(new Node256_t{this});
+    return new Node256_t{this};
   }
 
   /**
@@ -277,7 +281,7 @@ class Node48
   Shrink()  //
       -> Node*
   {
-    return reinterpret_cast<Node*>(new Node16_t{this});
+    return new Node16_t{this};
   }
 
   /*##########################################################################*
@@ -314,12 +318,12 @@ class Node48
       const uint8_t key,
       const T payload)
   {
-    assert(header_.HasCapacity());
+    assert(HasCapacity());
 
-    const auto rec_count = header_.GetRecordCount();
+    const auto rec_count = GetRecordCount();
     indexes_[key] = rec_count;
     containers_[rec_count] = Container{payload};
-    header_.AddRecordCount();
+    AddRecordCount();
   }
 
   /**
@@ -392,9 +396,6 @@ class Node48
   /*##########################################################################*
    * Internal member variables
    *##########################################################################*/
-
-  /// a node header.
-  Header header_{};
 
   /// a key region.
   int8_t indexes_[k256]{};

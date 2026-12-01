@@ -1032,13 +1032,13 @@ class Art
   {
     switch (node->GetNodeType()) {
       case NodeType::kNode4:
-        return Node_v{reinterpret_cast<Node4_t*>(node)};
+        return Node_v{static_cast<Node4_t*>(node)};
       case NodeType::kNode16:
-        return Node_v{reinterpret_cast<Node16_t*>(node)};
+        return Node_v{static_cast<Node16_t*>(node)};
       case NodeType::kNode48:
-        return Node_v{reinterpret_cast<Node48_t*>(node)};
+        return Node_v{static_cast<Node48_t*>(node)};
       case NodeType::kNode256:
-        return Node_v{reinterpret_cast<Node256_t*>(node)};
+        return Node_v{static_cast<Node256_t*>(node)};
       default:
         assert(false);  // do nothing (codes do not reach here)
         return Node_v{};
@@ -1270,7 +1270,7 @@ class Art
     stack.pop_back();
     auto [parent, parent_offset] = stack.back();
     const auto parent_key = key[parent_offset + parent->GetPrefixLength()];
-    UpdateChild(parent, parent_key, reinterpret_cast<Node_t*>(new_inner));
+    UpdateChild(parent, parent_key, new_inner);
   }
 
   /**
@@ -1337,7 +1337,7 @@ class Art
    *##########################################################################*/
 
   /// @brief The root node of this tree.
-  Node_t* root_{reinterpret_cast<Node_t*>(new Node4_t{})};
+  Node_t* root_{new Node4_t{}};
 };
 
 /**

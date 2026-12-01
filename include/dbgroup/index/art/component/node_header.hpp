@@ -30,6 +30,14 @@
 namespace dbgroup::index::art::component
 {
 
+/**
+ * @brief A class for representing the common header of ART nodes.
+ *
+ * @tparam Payload a payload class to be retained.
+ * @note All the node types (i.e., Node4/16/48/256) inherit this class, and
+ * traversal code accesses each node through this class. The actual node type
+ * is identified by `GetNodeType()`.
+ */
 template <class Payload>
 class NodeHeader
 {
@@ -270,16 +278,6 @@ class NodeHeader
    *
    */
   constexpr void
-  AddRecordCount()
-  {
-    ++record_count_;
-  }
-
-  /**
-   * @brief Increment the number of records in this node.
-   *
-   */
-  constexpr void
   AddDeletedCount(  //
       const int64_t diff)
   {
@@ -423,6 +421,21 @@ class NodeHeader
   {
     std::memcpy(&(key[offset]), prefix_.key, prefix_.length);
     offset += prefix_.length;
+  }
+
+ protected:
+  /*##########################################################################*
+   * Internal utilities for subclasses
+   *##########################################################################*/
+
+  /**
+   * @brief Increment the number of records in this node.
+   *
+   */
+  constexpr void
+  AddRecordCount()
+  {
+    ++record_count_;
   }
 
  private:

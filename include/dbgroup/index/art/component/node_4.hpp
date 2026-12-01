@@ -47,9 +47,8 @@ class Node16;
  * @tparam Payload a payload class to be retained.
  */
 template <class Payload>
-class alignas(kCacheLineSize) Node4
+class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload>
 {
- public:
   /*##########################################################################*
    * Type aliases
    *##########################################################################*/
@@ -57,8 +56,13 @@ class alignas(kCacheLineSize) Node4
   using Container = PayloadContainer<Payload>;
   using Node = NodeHeader<Payload>;
   using Node16_t = Node16<Payload>;
-  using Header = Node;
 
+  // header members used in this class
+  using Node::AddRecordCount;
+  using Node::GetRecordCount;
+  using Node::HasCapacity;
+
+ public:
   /*##########################################################################*
    * Public internal classes
    *##########################################################################*/
@@ -83,7 +87,7 @@ class alignas(kCacheLineSize) Node4
         const Node4* node)
         : node_{node}
         , pos_{-1}
-        , end_pos_{static_cast<int64_t>(node_->header_.GetRecordCount())}
+        , end_pos_{static_cast<int64_t>(node_->GetRecordCount())}
     {
       ConstructSortedIndexes();
     }
@@ -99,7 +103,7 @@ class alignas(kCacheLineSize) Node4
         const size_t pos)
         : node_{node}
         , pos_{static_cast<int64_t>(pos)}
-        , end_pos_{static_cast<int64_t>(node_->header_.GetRecordCount())}
+        , end_pos_{static_cast<int64_t>(node_->GetRecordCount())}
     {
       ConstructSortedIndexes();
       while (pos_ < end_pos_ && node_->containers_[indexes_[pos_].second].IsEmpty()) {
@@ -120,7 +124,7 @@ class alignas(kCacheLineSize) Node4
         const uint8_t partial_key,
         const bool closed)
         : node_{node}
-        , end_pos_{static_cast<int64_t>(node_->header_.GetRecordCount())}
+        , end_pos_{static_cast<int64_t>(node_->GetRecordCount())}
     {
       ConstructSortedIndexes();
       while (pos_ < end_pos_) {
@@ -271,7 +275,7 @@ class alignas(kCacheLineSize) Node4
       const uint8_t* key,
       const size_t offset,
       const size_t match_len)
-      : header_{key, offset, match_len}
+      : Node{key, offset, match_len}
   {
   }
 
@@ -284,7 +288,7 @@ class alignas(kCacheLineSize) Node4
   template <class Node16>
   explicit constexpr Node4(  //
       const Node16* orig_node)
-      : header_{kNode4, reinterpret_cast<const Header*>(orig_node)}
+      : Node{kNode4, orig_node}
   {
     for (auto [key, payload] : *orig_node) {
       InsertRecord(key, payload);
@@ -335,14 +339,14 @@ class alignas(kCacheLineSize) Node4
       const auto partial_key = key[offset++];
       match_len = (offset + kMaxPrefixLen < key_len) ? kMaxPrefixLen : key_len - offset - 1;
       auto* child = new Node4{key, offset, match_len};
-      node->InsertRecord(partial_key, child);
+      node->InsertRecord(partial_key, static_cast<Node*>(child));
       offset += match_len;
       node = child;
     }
 
     // embed a payload into the bottom node
     node->InsertRecord(key[offset], payload);
-    return reinterpret_cast<Node*>(top_node);
+    return top_node;
   }
 
   /**
@@ -354,7 +358,7 @@ class alignas(kCacheLineSize) Node4
   Expand()  //
       -> Node*
   {
-    return reinterpret_cast<Node*>(new Node16_t{this});
+    return new Node16_t{this};
   }
 
   /**
@@ -387,7 +391,7 @@ class alignas(kCacheLineSize) Node4
   {
     // perform sequential search
     Container* container = nullptr;
-    const auto rec_count = header_.GetRecordCount();
+    const auto rec_count = GetRecordCount();
     for (size_t i = 0; i < rec_count; ++i) {
       if (keys_[i] == partial_key) {
         container = &(containers_[i]);
@@ -411,12 +415,12 @@ class alignas(kCacheLineSize) Node4
       const uint8_t key,
       const T payload)
   {
-    assert(header_.HasCapacity());
+    assert(HasCapacity());
 
-    const auto rec_count = header_.GetRecordCount();
+    const auto rec_count = GetRecordCount();
     keys_[rec_count] = key;
     containers_[rec_count] = Container{payload};
-    header_.AddRecordCount();
+    AddRecordCount();
   }
 
   /**
@@ -430,7 +434,7 @@ class alignas(kCacheLineSize) Node4
       const uint8_t key,
       Node* child)
   {
-    const auto rec_count = header_.GetRecordCount();
+    const auto rec_count = GetRecordCount();
     for (size_t i = 0; i < rec_count; ++i) {
       if (keys_[i] == key) {
         containers_[i] = Container{child};
@@ -487,16 +491,13 @@ class alignas(kCacheLineSize) Node4
   end() const  //
       -> Iterator
   {
-    return Iterator{this, header_.GetRecordCount()};
+    return Iterator{this, GetRecordCount()};
   }
 
  private:
   /*##########################################################################*
    * Internal member variables
    *##########################################################################*/
-
-  /// a node header.
-  Header header_{};
 
   /// a key region.
   uint8_t keys_[4]{};

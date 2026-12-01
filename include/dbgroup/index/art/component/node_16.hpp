@@ -53,9 +53,8 @@ class Node48;
  * @tparam Payload a payload class to be retained.
  */
 template <class Payload>
-class Node16
+class Node16 : public NodeHeader<Payload>
 {
- public:
   /*##########################################################################*
    * Type aliases
    *##########################################################################*/
@@ -64,8 +63,13 @@ class Node16
   using Node = NodeHeader<Payload>;
   using Node4_t = Node4<Payload>;
   using Node48_t = Node48<Payload>;
-  using Header = Node;
 
+  // header members used in this class
+  using Node::AddRecordCount;
+  using Node::GetRecordCount;
+  using Node::HasCapacity;
+
+ public:
   /*##########################################################################*
    * Public internal classes
    *##########################################################################*/
@@ -90,7 +94,7 @@ class Node16
         const Node16* node)
         : node_{node}
         , pos_{-1}
-        , end_pos_{static_cast<int64_t>(node_->header_.GetRecordCount())}
+        , end_pos_{static_cast<int64_t>(node_->GetRecordCount())}
     {
       ConstructSortedIndexes();
     }
@@ -106,7 +110,7 @@ class Node16
         const size_t pos)
         : node_{node}
         , pos_{static_cast<int64_t>(pos)}
-        , end_pos_{static_cast<int64_t>(node_->header_.GetRecordCount())}
+        , end_pos_{static_cast<int64_t>(node_->GetRecordCount())}
     {
       ConstructSortedIndexes();
       while (pos_ < end_pos_ && node_->containers_[indexes_[pos_].second].IsEmpty()) {
@@ -127,7 +131,7 @@ class Node16
         const uint8_t partial_key,
         const bool closed)
         : node_{node}
-        , end_pos_{static_cast<int64_t>(node_->header_.GetRecordCount())}
+        , end_pos_{static_cast<int64_t>(node_->GetRecordCount())}
     {
       ConstructSortedIndexes();
       while (pos_ < end_pos_) {
@@ -270,7 +274,7 @@ class Node16
   template <class Node4Or48>
   explicit constexpr Node16(  //
       const Node4Or48* orig_node)
-      : header_{kNode16, reinterpret_cast<const Header*>(orig_node)}
+      : Node{kNode16, orig_node}
   {
     for (auto [key, payload] : *orig_node) {
       InsertRecord(key, payload);
@@ -302,7 +306,7 @@ class Node16
   Expand()  //
       -> Node*
   {
-    return reinterpret_cast<Node*>(new Node48_t{this});
+    return new Node48_t{this};
   }
 
   /**
@@ -314,7 +318,7 @@ class Node16
   Shrink()  //
       -> Node*
   {
-    return reinterpret_cast<Node*>(new Node4_t{this});
+    return new Node4_t{this};
   }
 
   /*##########################################################################*
@@ -351,12 +355,12 @@ class Node16
       const uint8_t key,
       const T payload)
   {
-    assert(header_.HasCapacity());
+    assert(HasCapacity());
 
-    const auto rec_count = header_.GetRecordCount();
+    const auto rec_count = GetRecordCount();
     keys_[rec_count] = key;
     containers_[rec_count] = Container{payload};
-    header_.AddRecordCount();
+    AddRecordCount();
   }
 
   /**
@@ -422,7 +426,7 @@ class Node16
   end() const  //
       -> Iterator
   {
-    return Iterator{this, header_.GetRecordCount()};
+    return Iterator{this, GetRecordCount()};
   }
 
  private:
@@ -441,7 +445,7 @@ class Node16
       const uint8_t partial_key)  //
       -> int64_t
   {
-    const auto rec_count = header_.GetRecordCount();
+    const auto rec_count = GetRecordCount();
 
 #ifdef ART_USE_SSE2
     // use SIMD
@@ -465,9 +469,6 @@ class Node16
   /*##########################################################################*
    * Internal member variables
    *##########################################################################*/
-
-  /// a node header.
-  Header header_{};
 
   /// a key region.
   uint8_t keys_[k16]{};

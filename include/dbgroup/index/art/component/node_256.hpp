@@ -41,9 +41,8 @@ class Node48;
  * @tparam Payload a payload class to be retained.
  */
 template <class Payload>
-class Node256
+class Node256 : public NodeHeader<Payload>
 {
- public:
   /*##########################################################################*
    * Type aliases
    *##########################################################################*/
@@ -51,8 +50,12 @@ class Node256
   using Container = PayloadContainer<Payload>;
   using Node = NodeHeader<Payload>;
   using Node48_t = Node48<Payload>;
-  using Header = Node;
 
+  // header members used in this class
+  using Node::AddRecordCount;
+  using Node::HasCapacity;
+
+ public:
   /*##########################################################################*
    * Public internal classes
    *##########################################################################*/
@@ -224,7 +227,7 @@ class Node256
   template <class Node48>
   explicit constexpr Node256(  //
       const Node48* node_48)
-      : header_{kNode256, reinterpret_cast<const Header*>(node_48)}
+      : Node{kNode256, node_48}
   {
     for (auto [key, payload] : *node_48) {
       InsertRecord(key, payload);
@@ -269,7 +272,7 @@ class Node256
   Shrink()  //
       -> Node*
   {
-    return reinterpret_cast<Node*>(new Node48_t{this});
+    return new Node48_t{this};
   }
 
   /*##########################################################################*
@@ -306,10 +309,10 @@ class Node256
       const uint8_t key,
       const T payload)
   {
-    assert(header_.HasCapacity());
+    assert(HasCapacity());
 
     containers_[key] = Container{payload};
-    header_.AddRecordCount();
+    AddRecordCount();
   }
 
   /**
@@ -381,9 +384,6 @@ class Node256
   /*##########################################################################*
    * Internal member variables
    *##########################################################################*/
-
-  /// a node header.
-  Header header_{};
 
   /// a container region.
   Container containers_[k256]{};

@@ -63,7 +63,7 @@ class NodeFixture : public testing::Test
   SetUp() override
   {
     auto* node_4 = new Node4_t{};
-    node_ = std::unique_ptr<Node_t>{reinterpret_cast<Node_t*>(node_4)};
+    node_ = std::unique_ptr<Node_t>{node_4};
   }
 
   void
@@ -117,7 +117,7 @@ class NodeFixture : public testing::Test
     EXPECT_EQ(node_->GetRecordCount(), 0);
     EXPECT_EQ(node_->GetPrefixLength(), 0);
     EXPECT_FALSE(node_->GetPayload());
-    auto* node_4 = reinterpret_cast<Node4_t*>(node_.get());
+    auto* node_4 = static_cast<Node4_t*>(node_.get());
     for ([[maybe_unused]] auto&& i : *node_4) {
       ASSERT_TRUE(true);  // the node must be empty
     }
@@ -129,7 +129,7 @@ class NodeFixture : public testing::Test
   {
     const auto [type, base_num, filled_num] = GetNumberOfRecordInfo<BaseNode>();
     auto* node = node_.get();
-    auto* base_node = reinterpret_cast<BaseNode*>(node);
+    auto* base_node = static_cast<BaseNode*>(node);
 
     // fill the node
     for (size_t i = 0; i < base_num; ++i) {
@@ -164,7 +164,7 @@ class NodeFixture : public testing::Test
     if constexpr (!std::is_same_v<BaseNode, Node256_t>) {
       // create an expanded node
       auto* expanded_node = new ExpandedNode{base_node};
-      node_.reset(reinterpret_cast<Node_t*>(expanded_node));
+      node_.reset(expanded_node);
       EXPECT_TRUE(node_->HasCapacity());
       EXPECT_EQ(node_->GetNodeType(), type);
       EXPECT_EQ(node_->GetRecordCount(), filled_num);
@@ -204,7 +204,7 @@ class NodeFixture : public testing::Test
     EXPECT_FALSE(node->GetPayload());
 
     // get the child (second) node
-    auto* node_4 = reinterpret_cast<Node4_t*>(node);
+    auto* node_4 = static_cast<Node4_t*>(node);
     auto* container = node_4->SearchContainer(str_key[7]);
     EXPECT_TRUE(container->HasChild());
 
@@ -216,7 +216,7 @@ class NodeFixture : public testing::Test
     EXPECT_FALSE(child->GetPayload());
 
     // check the embedded payload
-    node_4 = reinterpret_cast<Node4_t*>(child);
+    node_4 = static_cast<Node4_t*>(child);
     container = node_4->SearchContainer(str_key[15]);
     EXPECT_TRUE(container->HasPayload());
     const auto& out_payload = container->GetPayload();
