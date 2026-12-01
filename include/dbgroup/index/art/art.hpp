@@ -52,13 +52,14 @@ namespace dbgroup::index::art
  *
  * @tparam Key A class of stored keys.
  * @tparam Payload A class of stored payloads.
+ * @tparam Delta A class for representing delta updates.
  * @note By default, only `std::byte *` keys and payloads are treated as
  * variable-length data (specialize `::dbgroup::index::IsVarLenData` for other
  * types). Fixed-length payloads of at most eight bytes are embedded into nodes,
  * and the other payloads are allocated separately.
  * @note The APIs of this class are not thread-safe.
  */
-template <class Key, class Payload>
+template <class Key, class Payload, class Delta = Payload>
 class Art
 {
   /*##########################################################################*
@@ -316,17 +317,18 @@ class Art
   /**
    * @brief Update a record using a given key/payload pair.
    *
-   * @tparam T A class of a given payload (only `Payload` is supported).
+   * @tparam T A delta-payload class (`Payload` or `Delta`).
    * @param[in] key A target key.
    * @param[in] key_len The length of a target key.
-   * @param[in] payload A target payload.
-   * @param[in] pay_len The length of a target payload.
+   * @param[in] payload A target payload or delta.
+   * @param[in] pay_len The length of a target payload or delta.
    * @param[out] old A buffer for storing a previous payload (ignored if
    * nullptr).
    * @param[in] merger A function for merging payloads.
    * @retval true if the key exists (i.e., succeeded).
    * @retval false otherwise.
    * @throws std::invalid_argument if the key or payload length is invalid.
+   * @note A delta (i.e., `T` is not `Payload`) requires `merger`.
    */
   template <class T = Payload>
   auto
@@ -339,9 +341,11 @@ class Art
       Merger<Payload, T> merger = nullptr)  //
       -> bool
   {
-    static_assert(std::is_same_v<T, Payload>, "The update API requires the Payload type.");
+    static_assert(                                               //
+        std::is_same_v<T, Payload> || std::is_same_v<T, Delta>,  //
+        "The update API requires the pre-defined Payload or Delta types.");
     VerifyKeyLength(key_len);
-    VerifyPayloadLength(pay_len);
+    VerifyPayloadLength<T>(pay_len);
     const auto* binary_key = ConvertToBinaryData(key);
     auto&& stack = SearchTargetNode(binary_key, key_len);
     auto [node, offset] = stack.back();
@@ -356,7 +360,7 @@ class Art
       // there is a duplicate key, so check it is a child node
       if (!record.HasChild()) {
         if (!CopyPayload(record, old)) return false;
-        StorePayload(record, GetSrcAddr(payload), pay_len, merger);
+        StorePayload<T>(record, GetSrcAddr(payload), pay_len, merger);
         return true;
       }
       node = record.GetChild();  // check child's header
@@ -365,7 +369,7 @@ class Art
     // a node may have a payload in its header
     auto&& header = node->GetPayloadRef();
     if (!CopyPayload(header, old)) return false;
-    StorePayload(header, GetSrcAddr(payload), pay_len, merger);
+    StorePayload<T>(header, GetSrcAddr(payload), pay_len, merger);
     return true;
   }
 
@@ -939,19 +943,23 @@ class Art
    * If `merger` is given and the record has a payload, this function stores a
    * merged payload instead.
    *
+   * @tparam T A delta-payload class (`Payload` or `Delta`).
    * @param record A target record.
-   * @param payload The address of a given payload.
-   * @param pay_len The length of the given payload.
+   * @param payload The address of a given payload or delta.
+   * @param pay_len The length of the given payload or delta.
    * @param merger A function for merging payloads.
+   * @note A delta (i.e., `T` is not `Payload`) requires `merger`.
    */
+  template <class T = Payload>
   static void
   StorePayload(  //
       RecordRef record,
       const void* payload,
       const size_t pay_len,
-      Merger<Payload, Payload> merger)
+      Merger<Payload, T> merger)
   {
     if (!merger || !record.HasPayload()) {
+      assert((std::is_same_v<T, Payload>));  // a delta requires a merger
       record.SetPayload(payload, pay_len);
       return;
     }
@@ -961,7 +969,7 @@ class Art
     alignas(PayWOPtr) std::byte merged[kMaxPaySize];
     const auto cur_len = record.CopyPayload(&(cur[0]));
     const auto merged_len = merger(reinterpret_cast<const PayWOPtr*>(&(cur[0])), cur_len,
-                                   static_cast<const PayWOPtr*>(payload), pay_len,
+                                   static_cast<const WOPtr<T>*>(payload), pay_len,
                                    reinterpret_cast<PayWOPtr*>(&(merged[0])));
     assert(merged_len <= kMaxPaySize);
     record.SetPayload(&(merged[0]), merged_len);
@@ -1179,21 +1187,23 @@ class Art
    * @brief Check whether a given payload length is valid.
    *
    * Variable-length payloads must have at most `kMaxVarPaySize` bytes, and
-   * fixed-length payloads must have just `sizeof(Payload)` bytes.
+   * fixed-length payloads must have just `sizeof(T)` bytes.
    *
+   * @tparam T A payload class (`Payload` or `Delta`).
    * @param pay_len The length of a target payload.
    * @throws std::invalid_argument if the payload length is invalid.
    */
+  template <class T = Payload>
   static void
   VerifyPayloadLength(  //
       const size_t pay_len)
   {
-    if constexpr (kIsVarPay) {
+    if constexpr (IsVarLenData<T>()) {
       if (pay_len > kMaxVarPaySize) [[unlikely]] {
         throw std::invalid_argument{"The payload length must be in [0, kMaxVarPaySize]."};
       }
     } else {
-      if (pay_len != sizeof(Payload)) [[unlikely]] {
+      if (pay_len != sizeof(T)) [[unlikely]] {
         throw std::invalid_argument{"The payload length must be equal to sizeof(Payload)."};
       }
     }
@@ -1232,6 +1242,10 @@ class Art
       "A payload type must be trivially copyable (i.e., copyable with std::memcpy).");
 
   static_assert(  //
+      IsTriviallyCopyable<Delta>(),
+      "A delta type must be trivially copyable (i.e., copyable with std::memcpy).");
+
+  static_assert(  //
       kMaxKeySize < (1UL << component::kLevelBitNum),
       "The maximum key length must be less than the capacity of node levels.");
 
@@ -1248,17 +1262,18 @@ class Art
  *
  * @tparam Key A class of stored keys.
  * @tparam Payload A class of stored payloads.
+ * @tparam Delta A class for representing delta updates.
  * @note This class is defined by inheritance instead of an alias template so
  * that it can receive pack expansions as its template arguments.
  */
-template <class Key, class Payload>
-class ArtFixLen : public FixLenWrapper<Art<Key, Payload>>
+template <class Key, class Payload, class Delta = Payload>
+class ArtFixLen : public FixLenWrapper<Art<Key, Payload, Delta>>
 {
   /*##########################################################################*
    * Type aliases
    *##########################################################################*/
 
-  using Wrapper = FixLenWrapper<Art<Key, Payload>>;
+  using Wrapper = FixLenWrapper<Art<Key, Payload, Delta>>;
 
  public:
   /*##########################################################################*

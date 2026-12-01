@@ -867,5 +867,106 @@ TEST_F(VarPayloadFixture, InvalidPayloadLengthsThrowExceptions)
                std::invalid_argument);
 }
 
+/*############################################################################*
+ * Test definitions: delta updates
+ *############################################################################*/
+
+/**
+ * @brief Add a delta to a current payload.
+ *
+ * @param old_pay A current payload.
+ * @param delta A delta to be added.
+ * @param out_pay A buffer for a merged payload.
+ * @return The length of the merged payload.
+ */
+auto
+AddDeltaMerger(  //
+    const uint64_t* old_pay,
+    size_t /*old_len*/,
+    const uint32_t* delta,
+    size_t /*delta_len*/,
+    uint64_t* out_pay)  //
+    -> size_t
+{
+  *out_pay = *old_pay + *delta;
+  return sizeof(uint64_t);
+}
+
+/**
+ * @brief Append a delta to a current variable-length payload.
+ *
+ * @param old_pay A current payload.
+ * @param old_len The length of the current payload.
+ * @param delta A delta to be appended.
+ * @param delta_len The length of the delta.
+ * @param out_pay A buffer for a merged payload.
+ * @return The length of the merged payload.
+ */
+auto
+AppendDeltaMerger(  //
+    const std::byte* old_pay,
+    const size_t old_len,
+    const uint32_t* delta,
+    const size_t delta_len,
+    std::byte* out_pay)  //
+    -> size_t
+{
+  std::memcpy(out_pay, old_pay, old_len);
+  std::memcpy(out_pay + old_len, delta, delta_len);
+  return old_len + delta_len;
+}
+
+TEST(ArtDeltaTest, DeltasAreMergedIntoFixedLengthPayloads)
+{
+  Art<uint64_t, uint64_t, uint32_t> index{};
+  constexpr uint64_t kKey = 1;
+  constexpr uint64_t kInitVal = 10;
+  constexpr uint32_t kDelta = 5;
+  index.Write(kKey, sizeof(uint64_t), kInitVal, sizeof(uint64_t));
+
+  typename Art<uint64_t, uint64_t, uint32_t>::PayloadBuf buf{};
+  EXPECT_TRUE(index.template Update<uint32_t>(kKey, sizeof(uint64_t), kDelta, sizeof(uint32_t),
+                                              &buf, &AddDeltaMerger));
+  EXPECT_EQ(buf.Get(), kInitVal);
+  ASSERT_TRUE(index.Read(kKey, sizeof(uint64_t), &buf));
+  EXPECT_EQ(buf.Get(), kInitVal + kDelta);
+
+  // a delta cannot create a new record
+  EXPECT_FALSE(index.template Update<uint32_t>(kKey + 1, sizeof(uint64_t), kDelta, sizeof(uint32_t),
+                                               nullptr, &AddDeltaMerger));
+  EXPECT_FALSE(index.Read(kKey + 1, sizeof(uint64_t), &buf));
+
+  // a delta must have just sizeof(Delta) bytes
+  EXPECT_THROW(std::ignore = index.template Update<uint32_t>(
+                   kKey, sizeof(uint64_t), kDelta, sizeof(uint64_t), nullptr, &AddDeltaMerger),
+               std::invalid_argument);
+}
+
+TEST(ArtDeltaTest, FixLenWrapperAcceptsDeltas)
+{
+  ArtFixLen<uint64_t, uint64_t, uint32_t> index{};
+  constexpr uint64_t kKey = 1;
+  index.Write(kKey, 10UL);
+  EXPECT_EQ(index.template Update<uint32_t>(kKey, 5U, sizeof(uint64_t), &AddDeltaMerger), 10UL);
+  EXPECT_EQ(index.Read(kKey), 15UL);
+}
+
+TEST(ArtDeltaTest, DeltasAreMergedIntoVariableLengthPayloads)
+{
+  Art<char*, std::byte*, uint32_t> index{};
+  std::string key = "key";
+  const std::vector<std::byte> base = {std::byte{1}, std::byte{2}};
+  constexpr uint32_t kDelta = 0x03040506;
+  index.Write(key.data(), key.size(), const_cast<std::byte*>(base.data()), base.size());
+  EXPECT_TRUE(index.template Update<uint32_t>(key.data(), key.size(), kDelta, sizeof(uint32_t),
+                                              nullptr, &AppendDeltaMerger));
+
+  typename Art<char*, std::byte*, uint32_t>::PayloadBuf buf{};
+  ASSERT_TRUE(index.Read(key.data(), key.size(), &buf));
+  ASSERT_EQ(buf.len, base.size() + sizeof(uint32_t));
+  EXPECT_EQ(std::memcmp(&(buf.data[0]), base.data(), base.size()), 0);
+  EXPECT_EQ(std::memcmp(&(buf.data[base.size()]), &kDelta, sizeof(uint32_t)), 0);
+}
+
 }  // namespace art::test
 }  // namespace dbgroup::index
