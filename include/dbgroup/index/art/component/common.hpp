@@ -21,17 +21,17 @@
 #include <cstddef>
 #include <cstdint>
 
+// our libraries
+#include <dbgroup/index/utility.hpp>
+
+// local sources
+#include "dbgroup/index/art/utility.hpp"
+
 namespace dbgroup::index::art::component
 {
 /*############################################################################*
- * Global enum and constants
+ * Internal types
  *############################################################################*/
-
-/// @brief The number of bits for representing node levels.
-constexpr size_t kLevelBitNum = 12;
-
-/// @brief The maximum length of compressed prefixes embedded in node headers.
-constexpr size_t kMaxPrefixLen = 7;
 
 /**
  * @brief The type of nodes.
@@ -56,11 +56,61 @@ enum BorderConstants : size_t {
 };
 
 /*############################################################################*
- * Global constants and utilities for payload flags
+ * Internal constants
  *############################################################################*/
+
+/// @brief The number of bits for representing node levels.
+constexpr size_t kLevelBitNum = 12;
+
+/// @brief The maximum length of compressed prefixes embedded in node headers.
+constexpr size_t kMaxPrefixLen = 7;
 
 /// @brief The number of payload flags in each byte of bitmaps.
 constexpr size_t kFlagNumPerByte = 8;
+
+/*############################################################################*
+ * Internal utility classes
+ *############################################################################*/
+
+/**
+ * @brief A struct for representing embedded prefixes.
+ *
+ */
+struct CompressedKey {
+  /// @brief The length of this prefix.
+  uint8_t length{0};
+
+  /// @brief An actual prefix data.
+  uint8_t key[kMaxPrefixLen]{};
+};
+
+/*############################################################################*
+ * Internal utility functions
+ *############################################################################*/
+
+/**
+ * @tparam T A target key class.
+ * @return The maximum size for storing a given key class.
+ */
+template <class T>
+constexpr auto
+MaxKeySize() noexcept  //
+    -> size_t
+{
+  return IsVarLenData<T>() ? kMaxVarKeySize : sizeof(T);
+}
+
+/**
+ * @tparam T A target payload class.
+ * @return The maximum size for storing a given payload class.
+ */
+template <class T>
+constexpr auto
+MaxPaySize() noexcept  //
+    -> size_t
+{
+  return IsVarLenData<T>() ? kMaxVarPaySize : sizeof(T);
+}
 
 /**
  * @param rec_num The number of records in a node.
@@ -89,22 +139,6 @@ HasPayloadAt(  //
   const auto flag_byte = static_cast<uint32_t>(flags[pos / kFlagNumPerByte]);
   return ((flag_byte >> (pos % kFlagNumPerByte)) & 1U) != 0;
 }
-
-/*############################################################################*
- * Global classes
- *############################################################################*/
-
-/**
- * @brief A struct for representing embedded prefixes.
- *
- */
-struct CompressedKey {
-  /// @brief The length of this prefix.
-  uint8_t length{0};
-
-  /// @brief An actual prefix data.
-  uint8_t key[kMaxPrefixLen]{};
-};
 
 }  // namespace dbgroup::index::art::component
 

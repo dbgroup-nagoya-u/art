@@ -65,13 +65,255 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload>
 
  public:
   /*##########################################################################*
-   * Public internal classes
+   * Public type declarations
    *##########################################################################*/
 
   /**
    * @brief An internal class for range-based loops.
    *
    */
+  class Iterator;
+
+  /*##########################################################################*
+   * Public constructors and assignment operators
+   *##########################################################################*/
+
+  /**
+   * @brief Create a new node with a capacity of 4.
+   *
+   */
+  Node4() = default;
+
+  /**
+   * @brief Construct a new node object with a key prefix.
+   *
+   * @param key The original key.
+   * @param offset An offset to a key prefix.
+   * @param match_len The length of a key prefix.
+   */
+  Node4(  //
+      const uint8_t* key,
+      const size_t offset,
+      const size_t match_len)
+      : Node{key, offset, match_len}
+  {
+  }
+
+  /**
+   * @brief Create a shrunk node with a capacity of 4.
+   *
+   * @tparam Orig A class of original nodes (i.e., Node16).
+   * @param orig_node An original node with 4 records.
+   */
+  template <class Orig>
+  explicit constexpr Node4(  //
+      const Orig* orig_node)
+      : Node{kNode4, orig_node}
+  {
+    for (auto [key, payload] : *orig_node) {
+      InsertRecord(key, payload);
+    }
+  }
+
+  Node4(const Node4&) = delete;
+  Node4(Node4&&) = delete;
+
+  auto operator=(const Node4&) -> Node4& = delete;
+  auto operator=(Node4&&) -> Node4& = delete;
+
+  /*##########################################################################*
+   * Public destructors
+   *##########################################################################*/
+
+  ~Node4() = default;
+
+  /*##########################################################################*
+   * Public SMO utilities
+   *##########################################################################*/
+
+  /**
+   * @brief Create new nodes with key prefixes.
+   *
+   * @param key The original key.
+   * @param key_len The length of the original key.
+   * @param offset An offset to a key prefix.
+   * @param payload A payload record to be embedded (moved into a new node).
+   * @return The top of nodes to be created.
+   */
+  static auto
+  CreateNodes(  //
+      const uint8_t* key,
+      const size_t key_len,
+      size_t offset,
+      const Record& payload)  //
+      -> Node*
+  {
+    // create the top node to be returned
+    auto match_len = (offset + kMaxPrefixLen < key_len) ? kMaxPrefixLen : key_len - offset - 1;
+    auto* top_node = new Node4{key, offset, match_len};
+    offset += match_len;
+
+    // create inner nodes with a compressed-prefix key
+    auto* node = top_node;
+    while (offset + 1 < key_len) {
+      const auto partial_key = key[offset++];
+      match_len = (offset + kMaxPrefixLen < key_len) ? kMaxPrefixLen : key_len - offset - 1;
+      auto* child = new Node4{key, offset, match_len};
+      node->InsertRecord(partial_key, static_cast<Node*>(child));
+      offset += match_len;
+      node = child;
+    }
+
+    // embed a payload into the bottom node
+    node->InsertRecord(key[offset], payload);
+    return top_node;
+  }
+
+  /**
+   * @brief Expand this node to a larger capacity.
+   *
+   * @return An expanded node.
+   */
+  auto
+  Expand()  //
+      -> Node*
+  {
+    return new Larger{this};
+  }
+
+  /**
+   * @brief Do nothing because the Node4 is the smallest node.
+   *
+   * @return nullptr.
+   */
+  auto
+  Shrink()  //
+      -> Node*
+  {
+    return nullptr;
+  }
+
+  /*##########################################################################*
+   * Public utilities
+   *##########################################################################*/
+
+  /**
+   * @brief Search records by using a given key.
+   *
+   * @param partial_key A search key.
+   * @retval A reference to a record if this node includes the given key.
+   * @retval A null reference otherwise.
+   */
+  auto
+  SearchRecord(                   //
+      const uint8_t partial_key)  //
+      -> RecordRef
+  {
+    // perform sequential search
+    const auto rec_count = GetRecordCount();
+    for (size_t i = 0; i < rec_count; ++i) {
+      if (keys_[i] == partial_key) return GetRecordRef(i);
+    }
+    return RecordRef{};
+  }
+
+  /**
+   * @brief Insert a given key and payload pair into this node.
+   *
+   * Note that this function does not check key's uniqueness.
+   *
+   * @param key A partial key to be inserted.
+   * @param payload A child node or a payload record to be inserted.
+   */
+  template <class T>
+  void
+  InsertRecord(  //
+      const uint8_t key,
+      const T& payload)
+  {
+    assert(HasCapacity());
+
+    const auto rec_count = GetRecordCount();
+    keys_[rec_count] = key;
+    GetRecordRef(rec_count).Store(payload);
+    AddRecordCount();
+  }
+
+  /**
+   * @brief Update a child node with a given key.
+   *
+   * @param key A partial key to be updated.
+   * @param child A new child node.
+   */
+  void
+  UpdateChild(  //
+      const uint8_t key,
+      Node* child)
+  {
+    const auto rec_count = GetRecordCount();
+    for (size_t i = 0; i < rec_count; ++i) {
+      if (keys_[i] == key) {
+        GetRecordRef(i).SetChild(child);
+        break;
+      }
+    }
+  }
+
+  /**
+   * @brief Create an iterator based on a search key.
+   *
+   * Note that if a target node does not have a search key, the position of an
+   * iterator moves to the next record.
+   *
+   * @param partial_key A search key.
+   * @param closed A flag for indicating closed-interval.
+   * @return An iterator that indicates the position of a search key.
+   */
+  [[nodiscard]]
+  constexpr auto
+  GetIterator(  //
+      const uint8_t partial_key,
+      const bool closed) const  //
+      -> Iterator
+  {
+    return Iterator{this, partial_key, closed};
+  }
+
+  /**
+   * @return An iterator that indicates a header of the node.
+   */
+  [[nodiscard]]
+  constexpr auto
+  GetEmptyIterator() const  //
+      -> Iterator
+  {
+    return Iterator{this};
+  }
+
+  /*##########################################################################*
+   * Public iterator utilities for range-based loops
+   *##########################################################################*/
+
+  [[nodiscard]]
+  constexpr auto
+  begin() const  //
+      -> Iterator
+  {
+    return Iterator{this, 0};
+  }
+
+  [[nodiscard]]
+  constexpr auto
+  end() const  //
+      -> Iterator
+  {
+    return Iterator{this, GetRecordCount()};
+  }
+
+  /*##########################################################################*
+   * Public type definitions
+   *##########################################################################*/
+
   class Iterator
   {
    public:
@@ -255,242 +497,6 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload>
     /// @brief An index array for accessing sequentially.
     std::array<std::pair<uint8_t, uint8_t>, k4> indexes_{};
   };
-
-  /*##########################################################################*
-   * Public constructors and assignment operators
-   *##########################################################################*/
-
-  /**
-   * @brief Create a new node with a capacity of 4.
-   *
-   */
-  Node4() = default;
-
-  /**
-   * @brief Construct a new node object with a key prefix.
-   *
-   * @param key The original key.
-   * @param offset An offset to a key prefix.
-   * @param match_len The length of a key prefix.
-   */
-  Node4(  //
-      const uint8_t* key,
-      const size_t offset,
-      const size_t match_len)
-      : Node{key, offset, match_len}
-  {
-  }
-
-  /**
-   * @brief Create a shrunk node with a capacity of 4.
-   *
-   * @tparam Orig A class of original nodes (i.e., Node16).
-   * @param orig_node An original node with 4 records.
-   */
-  template <class Orig>
-  explicit constexpr Node4(  //
-      const Orig* orig_node)
-      : Node{kNode4, orig_node}
-  {
-    for (auto [key, payload] : *orig_node) {
-      InsertRecord(key, payload);
-    }
-  }
-
-  Node4(const Node4&) = delete;
-  Node4(Node4&&) = delete;
-
-  auto operator=(const Node4&) -> Node4& = delete;
-  auto operator=(Node4&&) -> Node4& = delete;
-
-  /*##########################################################################*
-   * Public destructors
-   *##########################################################################*/
-
-  ~Node4() = default;
-
-  /*##########################################################################*
-   * Public builders
-   *##########################################################################*/
-
-  /**
-   * @brief Create new nodes with key prefixes.
-   *
-   * @param key The original key.
-   * @param key_len The length of the original key.
-   * @param offset An offset to a key prefix.
-   * @param payload A payload record to be embedded (moved into a new node).
-   * @return The top of nodes to be created.
-   */
-  static auto
-  CreateNodes(  //
-      const uint8_t* key,
-      const size_t key_len,
-      size_t offset,
-      const Record& payload)  //
-      -> Node*
-  {
-    // create the top node to be returned
-    auto match_len = (offset + kMaxPrefixLen < key_len) ? kMaxPrefixLen : key_len - offset - 1;
-    auto* top_node = new Node4{key, offset, match_len};
-    offset += match_len;
-
-    // create inner nodes with a compressed-prefix key
-    auto* node = top_node;
-    while (offset + 1 < key_len) {
-      const auto partial_key = key[offset++];
-      match_len = (offset + kMaxPrefixLen < key_len) ? kMaxPrefixLen : key_len - offset - 1;
-      auto* child = new Node4{key, offset, match_len};
-      node->InsertRecord(partial_key, static_cast<Node*>(child));
-      offset += match_len;
-      node = child;
-    }
-
-    // embed a payload into the bottom node
-    node->InsertRecord(key[offset], payload);
-    return top_node;
-  }
-
-  /**
-   * @brief Expand this node to a larger capacity.
-   *
-   * @return An expanded node.
-   */
-  auto
-  Expand()  //
-      -> Node*
-  {
-    return new Larger{this};
-  }
-
-  /**
-   * @brief Do nothing because the Node4 is the smallest node.
-   *
-   * @return nullptr.
-   */
-  auto
-  Shrink()  //
-      -> Node*
-  {
-    return nullptr;
-  }
-
-  /*##########################################################################*
-   * Public utilities
-   *##########################################################################*/
-
-  /**
-   * @brief Search records by using a given key.
-   *
-   * @param partial_key A search key.
-   * @retval A reference to a record if this node includes the given key.
-   * @retval A null reference otherwise.
-   */
-  auto
-  SearchRecord(                   //
-      const uint8_t partial_key)  //
-      -> RecordRef
-  {
-    // perform sequential search
-    const auto rec_count = GetRecordCount();
-    for (size_t i = 0; i < rec_count; ++i) {
-      if (keys_[i] == partial_key) return GetRecordRef(i);
-    }
-    return RecordRef{};
-  }
-
-  /**
-   * @brief Insert a given key and payload pair into this node.
-   *
-   * Note that this function does not check key's uniqueness.
-   *
-   * @param key A partial key to be inserted.
-   * @param payload A child node or a payload record to be inserted.
-   */
-  template <class T>
-  void
-  InsertRecord(  //
-      const uint8_t key,
-      const T& payload)
-  {
-    assert(HasCapacity());
-
-    const auto rec_count = GetRecordCount();
-    keys_[rec_count] = key;
-    GetRecordRef(rec_count).Store(payload);
-    AddRecordCount();
-  }
-
-  /**
-   * @brief Update a child node with a given key.
-   *
-   * @param key A partial key to be updated.
-   * @param child A new child node.
-   */
-  void
-  UpdateChild(  //
-      const uint8_t key,
-      Node* child)
-  {
-    const auto rec_count = GetRecordCount();
-    for (size_t i = 0; i < rec_count; ++i) {
-      if (keys_[i] == key) {
-        GetRecordRef(i).SetChild(child);
-        break;
-      }
-    }
-  }
-
-  /**
-   * @brief Create an iterator based on a search key.
-   *
-   * Note that if a target node does not have a search key, the position of an
-   * iterator moves to the next record.
-   *
-   * @param partial_key A search key.
-   * @param closed A flag for indicating closed-interval.
-   * @return An iterator that indicates the position of a search key.
-   */
-  [[nodiscard]]
-  constexpr auto
-  GetIterator(  //
-      const uint8_t partial_key,
-      const bool closed) const  //
-      -> Iterator
-  {
-    return Iterator{this, partial_key, closed};
-  }
-
-  /**
-   * @return An iterator that indicates a header of the node.
-   */
-  [[nodiscard]]
-  constexpr auto
-  GetEmptyIterator() const  //
-      -> Iterator
-  {
-    return Iterator{this};
-  }
-
-  /*##########################################################################*
-   * Public iterator utilities for range-based loops
-   *##########################################################################*/
-
-  [[nodiscard]]
-  constexpr auto
-  begin() const  //
-      -> Iterator
-  {
-    return Iterator{this, 0};
-  }
-
-  [[nodiscard]]
-  constexpr auto
-  end() const  //
-      -> Iterator
-  {
-    return Iterator{this, GetRecordCount()};
-  }
 
  private:
   /*##########################################################################*

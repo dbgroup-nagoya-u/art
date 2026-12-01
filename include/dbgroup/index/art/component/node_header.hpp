@@ -48,7 +48,7 @@ class NodeHeader
 {
  public:
   /*##########################################################################*
-   * Public internal classes
+   * Public type declarations
    *##########################################################################*/
 
   /**
@@ -64,6 +64,450 @@ class NodeHeader
    * payload. Each node maintains flags for distinguishing them, and `Record`
    * and `RecordRef` combine a word with its flag.
    */
+  class Container;
+
+  /**
+   * @brief A class for representing a copy of a record (i.e., a word and its
+   * flag).
+   */
+  class Record;
+
+  /**
+   * @brief A class for referring to a record (i.e., a word and its flag) in a
+   * node.
+   */
+  class RecordRef;
+
+  /*##########################################################################*
+   * Public constructors and assignment operators
+   *##########################################################################*/
+
+  /**
+   * @brief Create an empty Node4 header.
+   *
+   */
+  constexpr NodeHeader()
+      : node_type_{kNode4}
+      , is_removed_{0}
+      , record_count_{0}
+      , deleted_count_{0}
+      , level_{0}
+  {
+  }
+
+  /**
+   * @brief Create an expanded node header.
+   *
+   * @param type The expanded node type.
+   * @param orig_node A node pointer before expansion.
+   */
+  constexpr NodeHeader(  //
+      const NodeType type,
+      const NodeHeader* orig_node)
+      : node_type_{type}
+      , is_removed_{0}
+      , record_count_{0}
+      , deleted_count_{0}
+      , level_{orig_node->level_}
+      , payload_flag_{orig_node->payload_flag_}
+      , prefix_{orig_node->prefix_}
+      , payload_{orig_node->payload_}
+  {
+  }
+
+  /**
+   * @brief Create a Node4 header with a given prefix.
+   *
+   * @param key An original key.
+   * @param offset An offset to a prefix.
+   * @param match_len The length of a prefix.
+   */
+  NodeHeader(  //
+      const uint8_t* key,
+      const size_t offset,
+      const size_t match_len)
+      : node_type_{kNode4}
+      , is_removed_{0}
+      , record_count_{0}
+      , deleted_count_{0}
+      , level_{static_cast<uint32_t>(offset) + static_cast<uint32_t>(match_len)}
+  {
+    // set a key prefix
+    prefix_.length = match_len;
+    std::memcpy(prefix_.key, &(key[offset]), match_len);
+  }
+
+  NodeHeader(const NodeHeader&) = default;
+  NodeHeader(NodeHeader&&) noexcept = default;
+
+  auto operator=(const NodeHeader&) -> NodeHeader& = default;
+  auto operator=(NodeHeader&&) noexcept -> NodeHeader& = default;
+
+  /*##########################################################################*
+   * Public getters
+   *##########################################################################*/
+
+  /**
+   * @retval true if this node has free space for a new record.
+   * @retval false otherwise.
+   */
+  [[nodiscard]]
+  constexpr auto
+  HasCapacity() const  //
+      -> bool
+  {
+    switch (GetNodeType()) {
+      case kNode4:
+        return record_count_ < k4;
+      case kNode16:
+        return record_count_ < k16;
+      case kNode48:
+        return record_count_ < k48;
+      case kNode256:
+      default:
+        return record_count_ < k256;
+    }
+  }
+
+  /**
+   * @retval true if this node can shrink to a smaller one.
+   * @retval false otherwise.
+   * @note Node4 can shrink (i.e., be removed) only if it has neither records
+   * nor a payload in its header.
+   */
+  [[nodiscard]]
+  constexpr auto
+  CanShrink() const  //
+      -> bool
+  {
+    const size_t actual_rec_count = record_count_ - deleted_count_;
+    switch (GetNodeType()) {
+      case kNode4:
+        return actual_rec_count == 0 && payload_flag_ == 0;
+      case kNode16:
+        return actual_rec_count <= k4;
+      case kNode48:
+        return actual_rec_count <= k16;
+      case kNode256:
+      default:
+        return actual_rec_count <= k48;
+    }
+  }
+
+  /**
+   * @return A node type (kNode4/16/48/256).
+   */
+  [[nodiscard]]
+  constexpr auto
+  GetNodeType() const  //
+      -> NodeType
+  {
+    return static_cast<NodeType>(node_type_);
+  }
+
+  /**
+   * @return The number of records in this node (includes deleted ones).
+   */
+  [[nodiscard]]
+  constexpr auto
+  GetRecordCount() const  //
+      -> size_t
+  {
+    return record_count_;
+  }
+
+  /**
+   * @return The level of this node (i.e., the end position of its prefix).
+   */
+  [[nodiscard]]
+  constexpr auto
+  GetLevel() const  //
+      -> size_t
+  {
+    return level_;
+  }
+
+  /**
+   * @return The length of a prefix-key.
+   */
+  [[nodiscard]]
+  constexpr auto
+  GetPrefixLength() const  //
+      -> size_t
+  {
+    return prefix_.length;
+  }
+
+  /**
+   * @param pos The position to be extracted.
+   * @return A partial prefix-key.
+   */
+  [[nodiscard]]
+  constexpr auto
+  GetPrefixAt(                 //
+      const size_t pos) const  //
+      -> uint8_t
+  {
+    return prefix_.key[pos];
+  }
+
+  /**
+   * @return A copy of the embedded record in a header.
+   */
+  [[nodiscard]]
+  constexpr auto
+  GetRecord() const  //
+      -> Record
+  {
+    return Record{payload_, payload_flag_ != 0};
+  }
+
+  /**
+   * @return A reference to the embedded record in a header.
+   */
+  [[nodiscard]]
+  constexpr auto
+  GetPayloadRef()  //
+      -> RecordRef
+  {
+    return RecordRef{&payload_, &payload_flag_, 0};
+  }
+
+  /*##########################################################################*
+   * Public setters
+   *##########################################################################*/
+
+  /**
+   * @brief Update the number of deleted records in this node.
+   *
+   * Node256 accesses its records directly by partial keys and does not leave
+   * deleted records. Thus, for Node256, this function decreases the number of
+   * records instead, so that the empty slots can accept new records.
+   *
+   * @param diff The difference of the number of deleted records.
+   */
+  constexpr void
+  AddDeletedCount(  //
+      const int64_t diff)
+  {
+    if (GetNodeType() == kNode256) {
+      record_count_ -= diff;
+    } else {
+      deleted_count_ += diff;
+    }
+  }
+
+  /**
+   * @brief Reduce the prefix-key.
+   *
+   * @param reduce_len The length of reduction.
+   */
+  void
+  ReducePrefix(  //
+      const size_t reduce_len)
+  {
+    prefix_.length -= reduce_len;
+    std::memmove(&(prefix_.key[0]), &(prefix_.key[reduce_len]), prefix_.length);
+  }
+
+  /**
+   * @brief Move the payload in the header of a given node into this header.
+   *
+   * Note that the payload is not copied, and the given header becomes empty.
+   *
+   * @param node A node whose header payload is moved.
+   */
+  void
+  MovePayloadFrom(  //
+      NodeHeader* node)
+  {
+    payload_ = node->payload_;
+    payload_flag_ = node->payload_flag_;
+    node->payload_.Clear();
+    node->payload_flag_ = 0;
+  }
+
+  /*##########################################################################*
+   * Public utilities
+   *##########################################################################*/
+
+  /**
+   * @param key A key to be compared.
+   * @param key_len The length of the given key.
+   * @retval A negative value if the compressed key is smaller than the given
+   * key.
+   * @retval A positive value if the compressed key is larger than the given
+   * key.
+   * @retval zero otherwise.
+   */
+  [[nodiscard]]
+  constexpr auto
+  PrefixCmp(  //
+      const uint8_t* key,
+      const size_t key_len) const  //
+      -> int
+  {
+    if (prefix_.length == 0) return 0;
+
+    const auto offset = level_ - prefix_.length;
+    const auto suffix_len = key_len - offset;
+    const auto comp_len = (prefix_.length < suffix_len) ? prefix_.length : suffix_len;
+    return std::memcmp(prefix_.key, &(key[offset]), comp_len);
+  }
+
+  /**
+   * @brief Check a given key and the embedded key have the same prefix.
+   *
+   * Note that a given offset is incremented if the keys have the same prefix.
+   * The given key must have at least one byte after the prefix because a key
+   * that ends at the prefix does not belong to this node (the header payload
+   * corresponds to the partial key in a parent node).
+   *
+   * @param key An original key.
+   * @param key_len The length of the key.
+   * @param offset An offset to the start position.
+   * @retval true if the keys have the same prefix and the given key continues.
+   * @retval false otherwise.
+   */
+  auto
+  HasSamePrefixWith(  //
+      const uint8_t* key,
+      const size_t key_len,
+      int64_t& offset) const  //
+      -> bool
+  {
+    if (key_len - offset > prefix_.length
+        && std::memcmp(&(key[offset]), prefix_.key, prefix_.length) == 0) {
+      // the prefix of a given key matches a compressed key
+      offset += prefix_.length;
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * @param key An original key.
+   * @param key_len The length of the key.
+   * @param offset An offset to the start position.
+   * @return The matching length of a given key and the embedded key.
+   */
+  constexpr auto
+  GetMatchLengthWithPrefix(  //
+      const uint8_t* key,
+      const size_t key_len,
+      size_t offset) const  //
+      -> size_t
+  {
+    const auto suf_key_len = key_len - offset - 1;
+    const auto check_len = (suf_key_len < prefix_.length) ? suf_key_len : prefix_.length;
+
+    size_t match_len = 0;
+    while (match_len < check_len && key[offset] == prefix_.key[match_len]) {
+      ++match_len;
+      ++offset;
+    }
+
+    return match_len;
+  }
+
+  /**
+   * @brief Copy the compressed key of this node to a given key.
+   *
+   * @param key A target key region.
+   * @param offset An offset value for indicating the begin position.
+   */
+  void
+  CopyPrefixTo(  //
+      uint8_t* key,
+      int64_t& offset)
+  {
+    std::memcpy(&(key[offset]), prefix_.key, prefix_.length);
+    offset += prefix_.length;
+  }
+
+  /*##########################################################################*
+   * Public utilities dispatched to each node type
+   *##########################################################################*/
+
+  // Note that the following functions are defined in "node.hpp" because they
+  // depend on all the node types.
+
+  /**
+   * @brief Call a given function with this node cast to its actual type.
+   *
+   * @tparam Func A class of functions that receive a pointer to each node type.
+   * @param func A function to be called.
+   * @return The return value of the given function.
+   */
+  template <class Func>
+  auto Visit(            //
+      const Func& func)  //
+      -> decltype(auto);
+
+  /**
+   * @brief Search records by using a given key.
+   *
+   * @param partial_key A search key.
+   * @retval A reference to a record if this node includes the given key.
+   * @retval A null reference otherwise.
+   */
+  auto SearchRecord(        //
+      uint8_t partial_key)  //
+      -> RecordRef;
+
+  /**
+   * @brief Insert a given key and payload pair into this node.
+   *
+   * Note that this function does not check key's uniqueness.
+   *
+   * @tparam T A target class (NodeHeader * or Record).
+   * @param key A partial key to be inserted.
+   * @param payload A child node or a payload record to be inserted.
+   */
+  template <class T>
+  void InsertRecord(  //
+      uint8_t key,
+      const T& payload);
+
+  /**
+   * @brief Update a child node with a given key.
+   *
+   * @param key A partial key to be updated.
+   * @param child A new child node.
+   */
+  void UpdateChild(  //
+      uint8_t key,
+      NodeHeader* child);
+
+  /**
+   * @brief Expand this node to a larger capacity.
+   *
+   * @return An expanded node.
+   */
+  auto Expand()  //
+      -> NodeHeader*;
+
+  /**
+   * @brief Shrink this node to a smaller capacity.
+   *
+   * @retval A shrunk node.
+   * @retval nullptr if this node is Node4.
+   */
+  auto Shrink()  //
+      -> NodeHeader*;
+
+  /**
+   * @brief Release a given node as its actual type.
+   *
+   * @param node A node to be released.
+   */
+  static void Delete(  //
+      NodeHeader* node);
+
+  /*##########################################################################*
+   * Public type definitions
+   *##########################################################################*/
+
   class Container
   {
    public:
@@ -280,10 +724,6 @@ class NodeHeader
     uint64_t word_{};
   };
 
-  /**
-   * @brief A class for representing a copy of a record (i.e., a word and its
-   * flag).
-   */
   class Record
   {
    public:
@@ -468,10 +908,6 @@ class NodeHeader
     bool has_payload_{};
   };
 
-  /**
-   * @brief A class for referring to a record (i.e., a word and its flag) in a
-   * node.
-   */
   class RecordRef
   {
    public:
@@ -704,432 +1140,6 @@ class NodeHeader
     /// @brief A bit mask for the flag of the word.
     uint32_t mask_{};
   };
-
-  /*##########################################################################*
-   * Public constructors and assignment operators
-   *##########################################################################*/
-
-  /**
-   * @brief Create an empty Node4 header.
-   *
-   */
-  constexpr NodeHeader()
-      : node_type_{kNode4}
-      , is_removed_{0}
-      , record_count_{0}
-      , deleted_count_{0}
-      , level_{0}
-  {
-  }
-
-  /**
-   * @brief Create an expanded node header.
-   *
-   * @param type The expanded node type.
-   * @param orig_node A node pointer before expansion.
-   */
-  constexpr NodeHeader(  //
-      const NodeType type,
-      const NodeHeader* orig_node)
-      : node_type_{type}
-      , is_removed_{0}
-      , record_count_{0}
-      , deleted_count_{0}
-      , level_{orig_node->level_}
-      , payload_flag_{orig_node->payload_flag_}
-      , prefix_{orig_node->prefix_}
-      , payload_{orig_node->payload_}
-  {
-  }
-
-  /**
-   * @brief Create a Node4 header with a given prefix.
-   *
-   * @param key An original key.
-   * @param offset An offset to a prefix.
-   * @param match_len The length of a prefix.
-   */
-  NodeHeader(  //
-      const uint8_t* key,
-      const size_t offset,
-      const size_t match_len)
-      : node_type_{kNode4}
-      , is_removed_{0}
-      , record_count_{0}
-      , deleted_count_{0}
-      , level_{static_cast<uint32_t>(offset) + static_cast<uint32_t>(match_len)}
-  {
-    // set a key prefix
-    prefix_.length = match_len;
-    std::memcpy(prefix_.key, &(key[offset]), match_len);
-  }
-
-  NodeHeader(const NodeHeader&) = default;
-  NodeHeader(NodeHeader&&) noexcept = default;
-
-  auto operator=(const NodeHeader&) -> NodeHeader& = default;
-  auto operator=(NodeHeader&&) noexcept -> NodeHeader& = default;
-
-  /*##########################################################################*
-   * Public getters
-   *##########################################################################*/
-
-  /**
-   * @retval true if this node has free space for a new record.
-   * @retval false otherwise.
-   */
-  [[nodiscard]]
-  constexpr auto
-  HasCapacity() const  //
-      -> bool
-  {
-    switch (GetNodeType()) {
-      case kNode4:
-        return record_count_ < k4;
-      case kNode16:
-        return record_count_ < k16;
-      case kNode48:
-        return record_count_ < k48;
-      case kNode256:
-      default:
-        return record_count_ < k256;
-    }
-  }
-
-  /**
-   * @retval true if this node can shrink to a smaller one.
-   * @retval false otherwise.
-   * @note Node4 can shrink (i.e., be removed) only if it has neither records
-   * nor a payload in its header.
-   */
-  [[nodiscard]]
-  constexpr auto
-  CanShrink() const  //
-      -> bool
-  {
-    const size_t actual_rec_count = record_count_ - deleted_count_;
-    switch (GetNodeType()) {
-      case kNode4:
-        return actual_rec_count == 0 && payload_flag_ == 0;
-      case kNode16:
-        return actual_rec_count <= k4;
-      case kNode48:
-        return actual_rec_count <= k16;
-      case kNode256:
-      default:
-        return actual_rec_count <= k48;
-    }
-  }
-
-  /**
-   * @param key A key to be compared.
-   * @param key_len The length of the given key.
-   * @retval A negative value if the compressed key is smaller than the given
-   * key.
-   * @retval A positive value if the compressed key is larger than the given
-   * key.
-   * @retval zero otherwise.
-   */
-  [[nodiscard]]
-  constexpr auto
-  PrefixCmp(  //
-      const uint8_t* key,
-      const size_t key_len) const  //
-      -> int
-  {
-    if (prefix_.length == 0) return 0;
-
-    const auto offset = level_ - prefix_.length;
-    const auto suffix_len = key_len - offset;
-    const auto comp_len = (prefix_.length < suffix_len) ? prefix_.length : suffix_len;
-    return std::memcmp(prefix_.key, &(key[offset]), comp_len);
-  }
-
-  /**
-   * @return A node type (kNode4/16/48/256).
-   */
-  [[nodiscard]]
-  constexpr auto
-  GetNodeType() const  //
-      -> NodeType
-  {
-    return static_cast<NodeType>(node_type_);
-  }
-
-  /**
-   * @return The number of records in this node (includes deleted ones).
-   */
-  [[nodiscard]]
-  constexpr auto
-  GetRecordCount() const  //
-      -> size_t
-  {
-    return record_count_;
-  }
-
-  /**
-   * @return The level of this node (i.e., the end position of its prefix).
-   */
-  [[nodiscard]]
-  constexpr auto
-  GetLevel() const  //
-      -> size_t
-  {
-    return level_;
-  }
-
-  /**
-   * @return The length of a prefix-key.
-   */
-  [[nodiscard]]
-  constexpr auto
-  GetPrefixLength() const  //
-      -> size_t
-  {
-    return prefix_.length;
-  }
-
-  /**
-   * @param pos The position to be extracted.
-   * @return A partial prefix-key.
-   */
-  [[nodiscard]]
-  constexpr auto
-  GetPrefixAt(                 //
-      const size_t pos) const  //
-      -> uint8_t
-  {
-    return prefix_.key[pos];
-  }
-
-  /**
-   * @return A copy of the embedded record in a header.
-   */
-  [[nodiscard]]
-  constexpr auto
-  GetRecord() const  //
-      -> Record
-  {
-    return Record{payload_, payload_flag_ != 0};
-  }
-
-  /**
-   * @return A reference to the embedded record in a header.
-   */
-  [[nodiscard]]
-  constexpr auto
-  GetPayloadRef()  //
-      -> RecordRef
-  {
-    return RecordRef{&payload_, &payload_flag_, 0};
-  }
-
-  /*##########################################################################*
-   * Public setters
-   *##########################################################################*/
-
-  /**
-   * @brief Update the number of deleted records in this node.
-   *
-   * Node256 accesses its records directly by partial keys and does not leave
-   * deleted records. Thus, for Node256, this function decreases the number of
-   * records instead, so that the empty slots can accept new records.
-   *
-   * @param diff The difference of the number of deleted records.
-   */
-  constexpr void
-  AddDeletedCount(  //
-      const int64_t diff)
-  {
-    if (GetNodeType() == kNode256) {
-      record_count_ -= diff;
-    } else {
-      deleted_count_ += diff;
-    }
-  }
-
-  /**
-   * @brief Reduce the prefix-key.
-   *
-   * @param reduce_len The length of reduction.
-   */
-  void
-  ReducePrefix(  //
-      const size_t reduce_len)
-  {
-    prefix_.length -= reduce_len;
-    std::memmove(&(prefix_.key[0]), &(prefix_.key[reduce_len]), prefix_.length);
-  }
-
-  /**
-   * @brief Move the payload in the header of a given node into this header.
-   *
-   * Note that the payload is not copied, and the given header becomes empty.
-   *
-   * @param node A node whose header payload is moved.
-   */
-  void
-  MovePayloadFrom(  //
-      NodeHeader* node)
-  {
-    payload_ = node->payload_;
-    payload_flag_ = node->payload_flag_;
-    node->payload_.Clear();
-    node->payload_flag_ = 0;
-  }
-
-  /*##########################################################################*
-   * Public utilities
-   *##########################################################################*/
-
-  /**
-   * @brief Check a given key and the embedded key have the same prefix.
-   *
-   * Note that a given offset is incremented if the keys have the same prefix.
-   * The given key must have at least one byte after the prefix because a key
-   * that ends at the prefix does not belong to this node (the header payload
-   * corresponds to the partial key in a parent node).
-   *
-   * @param key An original key.
-   * @param key_len The length of the key.
-   * @param offset An offset to the start position.
-   * @retval true if the keys have the same prefix and the given key continues.
-   * @retval false otherwise.
-   */
-  auto
-  HasSamePrefixWith(  //
-      const uint8_t* key,
-      const size_t key_len,
-      int64_t& offset) const  //
-      -> bool
-  {
-    if (key_len - offset > prefix_.length
-        && std::memcmp(&(key[offset]), prefix_.key, prefix_.length) == 0) {
-      // the prefix of a given key matches a compressed key
-      offset += prefix_.length;
-      return true;
-    }
-    return false;
-  }
-
-  /**
-   * @param key An original key.
-   * @param key_len The length of the key.
-   * @param offset An offset to the start position.
-   * @return The matching length of a given key and the embedded key.
-   */
-  constexpr auto
-  GetMatchLengthWithPrefix(  //
-      const uint8_t* key,
-      const size_t key_len,
-      size_t offset) const  //
-      -> size_t
-  {
-    const auto suf_key_len = key_len - offset - 1;
-    const auto check_len = (suf_key_len < prefix_.length) ? suf_key_len : prefix_.length;
-
-    size_t match_len = 0;
-    while (match_len < check_len && key[offset] == prefix_.key[match_len]) {
-      ++match_len;
-      ++offset;
-    }
-
-    return match_len;
-  }
-
-  /**
-   * @brief Copy the compressed key of this node to a given key.
-   *
-   * @param key A target key region.
-   * @param offset An offset value for indicating the begin position.
-   */
-  void
-  CopyPrefixTo(  //
-      uint8_t* key,
-      int64_t& offset)
-  {
-    std::memcpy(&(key[offset]), prefix_.key, prefix_.length);
-    offset += prefix_.length;
-  }
-
-  /*##########################################################################*
-   * Public utilities dispatched to each node type
-   *##########################################################################*/
-
-  // Note that the following functions are defined in "node.hpp" because they
-  // depend on all the node types.
-
-  /**
-   * @brief Call a given function with this node cast to its actual type.
-   *
-   * @tparam Func A class of functions that receive a pointer to each node type.
-   * @param func A function to be called.
-   * @return The return value of the given function.
-   */
-  template <class Func>
-  auto Visit(            //
-      const Func& func)  //
-      -> decltype(auto);
-
-  /**
-   * @brief Search records by using a given key.
-   *
-   * @param partial_key A search key.
-   * @retval A reference to a record if this node includes the given key.
-   * @retval A null reference otherwise.
-   */
-  auto SearchRecord(        //
-      uint8_t partial_key)  //
-      -> RecordRef;
-
-  /**
-   * @brief Insert a given key and payload pair into this node.
-   *
-   * Note that this function does not check key's uniqueness.
-   *
-   * @tparam T A target class (NodeHeader * or Record).
-   * @param key A partial key to be inserted.
-   * @param payload A child node or a payload record to be inserted.
-   */
-  template <class T>
-  void InsertRecord(  //
-      uint8_t key,
-      const T& payload);
-
-  /**
-   * @brief Update a child node with a given key.
-   *
-   * @param key A partial key to be updated.
-   * @param child A new child node.
-   */
-  void UpdateChild(  //
-      uint8_t key,
-      NodeHeader* child);
-
-  /**
-   * @brief Expand this node to a larger capacity.
-   *
-   * @return An expanded node.
-   */
-  auto Expand()  //
-      -> NodeHeader*;
-
-  /**
-   * @brief Shrink this node to a smaller capacity.
-   *
-   * @retval A shrunk node.
-   * @retval nullptr if this node is Node4.
-   */
-  auto Shrink()  //
-      -> NodeHeader*;
-
-  /**
-   * @brief Release a given node as its actual type.
-   *
-   * @param node A node to be released.
-   */
-  static void Delete(  //
-      NodeHeader* node);
 
  protected:
   /*##########################################################################*

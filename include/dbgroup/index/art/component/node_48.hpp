@@ -64,13 +64,188 @@ class Node48 : public NodeHeader<Payload>
 
  public:
   /*##########################################################################*
-   * Public internal classes
+   * Public type declarations
    *##########################################################################*/
 
   /**
    * @brief An internal class for range-based loops.
    *
    */
+  class Iterator;
+
+  /*##########################################################################*
+   * Public constructors and assignment operators
+   *##########################################################################*/
+
+  /**
+   * @brief Create an expanded/shrunk node with a capacity of 48.
+   *
+   * @tparam Orig A class of original nodes (i.e., Node16 or Node256).
+   * @param orig_node An original node.
+   */
+  template <class Orig>
+  explicit Node48(  //
+      const Orig* orig_node)
+      : Node{kNode48, orig_node}
+  {
+    std::memset(indexes_, -1, k256);
+    for (auto [key, payload] : *orig_node) {
+      InsertRecord(key, payload);
+    }
+  }
+
+  Node48(const Node48&) = delete;
+  Node48(Node48&&) = delete;
+
+  auto operator=(const Node48&) -> Node48& = delete;
+  auto operator=(Node48&&) -> Node48& = delete;
+
+  /*##########################################################################*
+   * Public destructors
+   *##########################################################################*/
+
+  ~Node48() = default;
+
+  /*##########################################################################*
+   * Public SMO utilities
+   *##########################################################################*/
+
+  /**
+   * @brief Expand this node to a larger capacity.
+   *
+   * @return An expanded node.
+   */
+  auto
+  Expand()  //
+      -> Node*
+  {
+    return new Larger{this};
+  }
+
+  /**
+   * @brief Shrink this node to a smaller capacity.
+   *
+   * @return A shrunk node.
+   */
+  auto
+  Shrink()  //
+      -> Node*
+  {
+    return new Smaller{this};
+  }
+
+  /*##########################################################################*
+   * Public utilities
+   *##########################################################################*/
+
+  /**
+   * @brief Search records by using a given key.
+   *
+   * @param partial_key A search key.
+   * @retval A reference to a record if this node includes the given key.
+   * @retval A null reference otherwise.
+   */
+  auto
+  SearchRecord(                   //
+      const uint8_t partial_key)  //
+      -> RecordRef
+  {
+    const auto idx = indexes_[partial_key];
+    return (idx < 0) ? RecordRef{} : GetRecordRef(idx);
+  }
+
+  /**
+   * @brief Insert a given key and payload pair into this node.
+   *
+   * Note that this function does not check key's uniqueness.
+   *
+   * @param key A partial key to be inserted.
+   * @param payload A child node or a payload record to be inserted.
+   */
+  template <class T>
+  void
+  InsertRecord(  //
+      const uint8_t key,
+      const T& payload)
+  {
+    assert(HasCapacity());
+
+    const auto rec_count = GetRecordCount();
+    indexes_[key] = rec_count;
+    GetRecordRef(rec_count).Store(payload);
+    AddRecordCount();
+  }
+
+  /**
+   * @brief Update a child node with a given key.
+   *
+   * @param key A partial key to be updated.
+   * @param child A new child node.
+   */
+  void
+  UpdateChild(  //
+      const uint8_t key,
+      Node* child)
+  {
+    const auto idx = indexes_[key];
+    GetRecordRef(idx).SetChild(child);
+  }
+
+  /**
+   * @brief Create an iterator based on a search key.
+   *
+   * Note that if a target node does not have a search key, the position of an
+   * iterator moves to the next record.
+   *
+   * @param partial_key A search key.
+   * @param closed A flag for indicating closed-interval.
+   * @return An iterator that indicates the position of a search key.
+   */
+  [[nodiscard]]
+  constexpr auto
+  GetIterator(  //
+      const uint8_t partial_key,
+      const bool closed) const  //
+      -> Iterator
+  {
+    return Iterator{this, partial_key, closed};
+  }
+
+  /**
+   * @return An iterator that indicates a header of the node.
+   */
+  [[nodiscard]]
+  constexpr auto
+  GetEmptyIterator() const  //
+      -> Iterator
+  {
+    return Iterator{this};
+  }
+
+  /*##########################################################################*
+   * Public iterator utilities for range-based loops
+   *##########################################################################*/
+
+  [[nodiscard]]
+  constexpr auto
+  begin() const  //
+      -> Iterator
+  {
+    return Iterator{this, 0};
+  }
+
+  [[nodiscard]]
+  constexpr auto
+  end() const  //
+      -> Iterator
+  {
+    return Iterator{this, k256};
+  }
+
+  /*##########################################################################*
+   * Public type definitions
+   *##########################################################################*/
+
   class Iterator
   {
    public:
@@ -232,175 +407,6 @@ class Node48 : public NodeHeader<Payload>
     /// @brief A current position.
     int64_t pos_{0};
   };
-
-  /*##########################################################################*
-   * Public constructors and assignment operators
-   *##########################################################################*/
-
-  /**
-   * @brief Create an expanded/shrunk node with a capacity of 48.
-   *
-   * @tparam Orig A class of original nodes (i.e., Node16 or Node256).
-   * @param orig_node An original node.
-   */
-  template <class Orig>
-  explicit Node48(  //
-      const Orig* orig_node)
-      : Node{kNode48, orig_node}
-  {
-    std::memset(indexes_, -1, k256);
-    for (auto [key, payload] : *orig_node) {
-      InsertRecord(key, payload);
-    }
-  }
-
-  Node48(const Node48&) = delete;
-  Node48(Node48&&) = delete;
-
-  auto operator=(const Node48&) -> Node48& = delete;
-  auto operator=(Node48&&) -> Node48& = delete;
-
-  /*##########################################################################*
-   * Public destructors
-   *##########################################################################*/
-
-  ~Node48() = default;
-
-  /*##########################################################################*
-   * Public builders
-   *##########################################################################*/
-
-  /**
-   * @brief Expand this node to a larger capacity.
-   *
-   * @return An expanded node.
-   */
-  auto
-  Expand()  //
-      -> Node*
-  {
-    return new Larger{this};
-  }
-
-  /**
-   * @brief Shrink this node to a smaller capacity.
-   *
-   * @return A shrunk node.
-   */
-  auto
-  Shrink()  //
-      -> Node*
-  {
-    return new Smaller{this};
-  }
-
-  /*##########################################################################*
-   * Public utilities
-   *##########################################################################*/
-
-  /**
-   * @brief Search records by using a given key.
-   *
-   * @param partial_key A search key.
-   * @retval A reference to a record if this node includes the given key.
-   * @retval A null reference otherwise.
-   */
-  auto
-  SearchRecord(                   //
-      const uint8_t partial_key)  //
-      -> RecordRef
-  {
-    const auto idx = indexes_[partial_key];
-    return (idx < 0) ? RecordRef{} : GetRecordRef(idx);
-  }
-
-  /**
-   * @brief Insert a given key and payload pair into this node.
-   *
-   * Note that this function does not check key's uniqueness.
-   *
-   * @param key A partial key to be inserted.
-   * @param payload A child node or a payload record to be inserted.
-   */
-  template <class T>
-  void
-  InsertRecord(  //
-      const uint8_t key,
-      const T& payload)
-  {
-    assert(HasCapacity());
-
-    const auto rec_count = GetRecordCount();
-    indexes_[key] = rec_count;
-    GetRecordRef(rec_count).Store(payload);
-    AddRecordCount();
-  }
-
-  /**
-   * @brief Update a child node with a given key.
-   *
-   * @param key A partial key to be updated.
-   * @param child A new child node.
-   */
-  void
-  UpdateChild(  //
-      const uint8_t key,
-      Node* child)
-  {
-    const auto idx = indexes_[key];
-    GetRecordRef(idx).SetChild(child);
-  }
-
-  /**
-   * @brief Create an iterator based on a search key.
-   *
-   * Note that if a target node does not have a search key, the position of an
-   * iterator moves to the next record.
-   *
-   * @param partial_key A search key.
-   * @param closed A flag for indicating closed-interval.
-   * @return An iterator that indicates the position of a search key.
-   */
-  [[nodiscard]]
-  constexpr auto
-  GetIterator(  //
-      const uint8_t partial_key,
-      const bool closed) const  //
-      -> Iterator
-  {
-    return Iterator{this, partial_key, closed};
-  }
-
-  /**
-   * @return An iterator that indicates a header of the node.
-   */
-  [[nodiscard]]
-  constexpr auto
-  GetEmptyIterator() const  //
-      -> Iterator
-  {
-    return Iterator{this};
-  }
-
-  /*##########################################################################*
-   * Public iterator utilities for range-based loops
-   *##########################################################################*/
-
-  [[nodiscard]]
-  constexpr auto
-  begin() const  //
-      -> Iterator
-  {
-    return Iterator{this, 0};
-  }
-
-  [[nodiscard]]
-  constexpr auto
-  end() const  //
-      -> Iterator
-  {
-    return Iterator{this, k256};
-  }
 
  private:
   /*##########################################################################*

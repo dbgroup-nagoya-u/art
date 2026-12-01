@@ -78,22 +78,6 @@ class Art
   using NodeIter = component::NodeIterator<Payload>;
   using Stack = std::vector<std::pair<Node*, size_t>>;
 
-  /*##########################################################################*
-   * Internal constants
-   *##########################################################################*/
-
-  /// @brief A flag for indicating variable-length keys.
-  static constexpr bool kIsVarKey = IsVarLenData<Key>();
-
-  /// @brief The maximum size of keys.
-  static constexpr size_t kMaxKeySize = kIsVarKey ? kMaxVarKeySize : sizeof(Key);
-
-  /// @brief A flag for indicating variable-length payloads.
-  static constexpr bool kIsVarPay = IsVarLenData<Payload>();
-
-  /// @brief The maximum size of payloads.
-  static constexpr size_t kMaxPaySize = kIsVarPay ? kMaxVarPaySize : sizeof(Payload);
-
  public:
   /*##########################################################################*
    * Public type declarations
@@ -112,417 +96,7 @@ class Art
    * @brief A class for iterating through scan results.
    *
    */
-  class Iterator
-  {
-    /*########################################################################*
-     * Type aliases
-     *########################################################################*/
-
-    using IterStack = std::vector<NodeIter>;
-
-   public:
-    /*########################################################################*
-     * Public constructors and assignment operators
-     *########################################################################*/
-
-    /**
-     * @brief Construct an empty iterator.
-     *
-     */
-    constexpr Iterator() = default;
-
-    /**
-     * @brief Construct a new iterator object.
-     *
-     * @param begin_key A pair of a begin key and its openness (true=closed).
-     * @param end_key A pair of an end key and its openness (true=closed).
-     * @param root The root node of a tree.
-     */
-    Iterator(  //
-        const ScanKey& begin_key,
-        const ScanKey& end_key,
-        Node* root)
-    {
-      // check the end key for scanning
-      if (end_key) {
-        const auto& [e_key, e_len, e_closed] = *end_key;
-        std::memcpy(end_key_, ConvertToBinaryData(e_key), e_len);
-        end_key_len_ = static_cast<int64_t>(e_len);
-        end_is_closed_ = e_closed;
-        has_end_key_ = true;
-      }
-
-      if (begin_key) {
-        // copy the search key to this instance
-        const auto& [key, key_len, closed] = *begin_key;
-        std::memcpy(key_, ConvertToBinaryData(key), key_len);
-        SearchTargetNode(root, static_cast<int64_t>(key_len), closed);
-      } else {
-        // if the begin key is null, the iterator begins from a root node
-        stack_.emplace_back(root);
-        record_ = root->GetRecord();
-        offset_ = -1;
-      }
-
-      // the begin position may not have a live record
-      if (!stack_.empty() && !record_.HasPayload()) {
-        ++(*this);
-      }
-
-      // an open begin key may be found in the header of a child node
-      if (begin_key && !std::get<2>(*begin_key) && !stack_.empty()) {
-        const auto& [key, key_len, closed] = *begin_key;
-        if (GetKeyLength() == key_len
-            && std::memcmp(key_, ConvertToBinaryData(key), key_len) == 0) {
-          ++(*this);
-        }
-      }
-    }
-
-    Iterator(Iterator&&) noexcept = default;
-    auto operator=(Iterator&&) noexcept -> Iterator& = default;
-
-    // forbid copying
-    Iterator(const Iterator&) = delete;
-    auto operator=(const Iterator&) -> Iterator& = delete;
-
-    /*########################################################################*
-     * Public destructors
-     *########################################################################*/
-
-    ~Iterator() = default;
-
-    /*########################################################################*
-     * Public operators for iterators
-     *########################################################################*/
-
-    /**
-     * @retval true if this iterator indicates a live record.
-     * @retval false otherwise.
-     */
-    [[nodiscard]]
-    explicit
-    operator bool() const noexcept
-    {
-      return !stack_.empty();
-    }
-
-    /**
-     * @retval 1st: A key indicated by the iterator.
-     * @retval 2nd: A payload indicated by the iterator.
-     */
-    [[nodiscard]]
-    auto
-    operator*() const  //
-        -> std::pair<Key, ReadOnly<Payload>>
-    {
-      return {GetKey(), GetPayload()};
-    }
-
-    /**
-     * @brief Forward the iterator to the next live record.
-     *
-     */
-    void
-    operator++()
-    {
-      do {
-        Forward();
-      } while (!stack_.empty() && !record_.HasPayload());
-    }
-
-    /*########################################################################*
-     * Public APIs
-     *########################################################################*/
-
-    /**
-     * @return A key indicated by the iterator.
-     * @note For variable-length keys, this function returns the pointer to an
-     * internal buffer, which is invalidated by forwarding or destructing this
-     * iterator.
-     */
-    [[nodiscard]]
-    auto
-    GetKey() const  //
-        -> Key
-    {
-      return ConvertFromBinaryData<Key>(key_);
-    }
-
-    /**
-     * @return A payload indicated by the iterator.
-     * @note For variable-length payloads, this function returns the pointer to
-     * the payload in this tree, which is invalidated by modifying the record.
-     */
-    [[nodiscard]]
-    auto
-    GetPayload() const  //
-        -> ReadOnly<Payload>
-    {
-      if constexpr (kIsVarPay) {
-        return static_cast<ReadOnly<Payload>>(record_.GetPayloadAddr());
-      } else {
-        Payload payload{};
-        record_.CopyPayload(&payload);
-        return payload;
-      }
-    }
-
-    /**
-     * @return The length of a key indicated by the iterator.
-     */
-    [[nodiscard]]
-    constexpr auto
-    GetKeyLength() const noexcept  //
-        -> size_t
-    {
-      return static_cast<size_t>(offset_ + 1);
-    }
-
-    /**
-     * @return The length of a payload indicated by the iterator.
-     */
-    [[nodiscard]]
-    auto
-    GetPayloadLength() const  //
-        -> size_t
-    {
-      return record_.GetPayloadLength();
-    }
-
-   private:
-    /*########################################################################*
-     * Internal utilities for forwarding
-     *########################################################################*/
-
-    /**
-     * @brief Forward this iterator to the next position.
-     *
-     * Note that the next position may not have a live record.
-     */
-    void
-    Forward()
-    {
-      if (record_.HasChild()) {
-        // go down to the next level
-        auto* child = record_.GetChild();
-        record_ = child->GetRecord();
-        if (CompareWithEndKey(offset_) < 0) {
-          // keep parent nodes for backtracking
-          stack_.emplace_back(child);
-        } else {
-          // this path is on the rightmost of a scan range, so just go down
-          stack_.front() = NodeIter{child};
-        }
-        // stop at the header position because it may include a payload
-        return;
-      }
-
-      auto* iter = &stack_.back();
-      if (iter->IsEmpty()) {
-        // if a current position is the header of the rightmost nodes, check a prefix
-        auto* node = iter->GetNode();
-        if (has_end_key_ && stack_.size() == 1) {
-          const auto cmp = node->PrefixCmp(end_key_, end_key_len_);
-          if (cmp > 0) {  // a current position exceeds the end key
-            stack_.clear();
-            return;
-          }
-          if (cmp < 0) {  // all the remaining child nodes are in the scan range
-            has_end_key_ = false;
-          }
-        }
-
-        // copy a prefix to a current key
-        node->CopyPrefixTo(key_, ++offset_);
-      }
-
-      // forward the iterator
-      ++(*iter);
-      while (iter->IsEnd()) {
-        // backtrack to the upper level
-        stack_.pop_back();
-        if (stack_.empty()) return;  // scanning has finished
-        iter = &stack_.back();
-        offset_ = iter->GetNode()->GetLevel();
-        ++(*iter);
-      }
-
-      // update a current record and check the end condition
-      GetRecordFrom(*iter);
-      if (CompareWithEndKey(offset_) > 0) {
-        stack_.clear();  // a current position exceeds the end key
-      }
-    }
-
-    /**
-     * @brief Copy a key/value pair from the record region of a corresponding
-     * node.
-     *
-     * @param iter The internal iterator of a current position.
-     */
-    void
-    GetRecordFrom(  //
-        const NodeIter& iter)
-    {
-      if (iter.IsEnd()) {
-        record_ = Record{};
-        return;
-      }
-      std::tie(key_[offset_], record_) = *iter;
-    }
-
-    /*########################################################################*
-     * Internal utilities
-     *########################################################################*/
-
-    /**
-     * @retval A negative value if the iterator does not reach the end key.
-     * @retval A positive value if the iterator has exceeded the end key.
-     * @retval zero if the iterator partially/completely matches the end key.
-     */
-    [[nodiscard]]
-    auto
-    CompareWithEndKey(              //
-        const size_t offset) const  //
-        -> int
-    {
-      if (!has_end_key_ || stack_.size() > 1) return -1;
-
-      const int cur_key = key_[offset];
-      const int end_key = end_key_[offset];
-      const auto cmp = cur_key - end_key;
-      const size_t bottom_offset = end_key_len_ - 1;
-      return (!end_is_closed_ && offset == bottom_offset && cmp == 0) ? 1 : cmp;
-    }
-
-    /**
-     * @brief Search and stack nodes/iterators for scanning.
-     *
-     * Note that this function assumes that a search key is copied in `key_`
-     * before calling this function.
-     *
-     * @param node A root node for searching.
-     * @param key_len The length of a search key.
-     * @param closed A flag for indicating the begin position is
-     * closed-interval.
-     */
-    void
-    SearchTargetNode(  //
-        Node* node,
-        const int64_t key_len,
-        const bool closed)
-    {
-      // check the leftmost path to find the begin position
-      IterStack stack{};
-      while (true) {
-        // check a compressed key
-        const auto p_cmp = node->PrefixCmp(key_, key_len);
-        if (p_cmp < 0) {
-          // the prefix is smaller than the begin key
-          record_ = Record{};  // ignore the current position in a parent node
-          --offset_;
-          break;
-        }
-
-        // the prefix is larger than or equal to the begin key
-        node->CopyPrefixTo(key_, offset_);
-        if (p_cmp > 0 || offset_ >= key_len) {
-          // the prefix exceeds the begin key
-          GetRecordFrom(stack.emplace_back(node, 0));  // update key_ and record_
-          break;
-        }
-
-        // the current node has the same prefix, so search a record region
-        const auto partial_key = key_[offset_];
-        const auto& iter = stack.emplace_back(node, partial_key, kClosed);
-        const auto is_end = iter.IsEnd();
-        GetRecordFrom(iter);  // update key_ and record_
-
-        // check a current record
-        if (is_end || key_[offset_] > partial_key) break;  // exceed the search key
-        if (offset_ + 1 == key_len) {
-          // found the search key
-          if (closed) break;
-          if (!record_.HasChild()) {
-            record_ = Record{};  // ignore the current position
-          }
-          // otherwise, go down to the child because its header may have the
-          // search key (the constructor skips it for open intervals)
-          break;
-        }
-
-        // go down to the next level
-        if (!record_.HasChild()) {
-          // there is no child node, so begin from the next record
-          record_ = Record{};  // ignore the current position
-          break;
-        }
-        node = record_.GetChild();
-        ++offset_;
-      }
-
-      // compare the current path with the end key and remove useless nodes
-      if (has_end_key_) {
-        size_t offset = 0;
-        for (auto&& iter : stack) {
-          if (!stack_.empty()) {
-            // parents' prefix is smaller than the end key, so copy all the remaining nodes
-            stack_.emplace_back(std::move(iter));
-            continue;
-          }
-
-          const auto* node = iter.GetNode();
-          offset += node->GetPrefixLength();
-          const auto p_cmp = node->PrefixCmp(end_key_, end_key_len_);
-          const auto r_cmp = CompareWithEndKey(offset++);
-          if (p_cmp > 0 || (p_cmp >= 0 && r_cmp > 0)) {
-            // the prefix is larger than the end key
-            break;
-          }
-          if (p_cmp < 0 || r_cmp < 0 || &iter == &stack.back()) {
-            // the prefix is smaller than the end key (or the current record matches the
-            // closed end key in the bottom node), so the partial tree is to be scanned
-            has_end_key_ = p_cmp == 0;
-            stack_.emplace_back(std::move(iter));
-            continue;
-          }
-          // the prefix is the same as the end key, so we can ignore a current node in scanning
-        }
-      } else {
-        // all the traversed nodes are in the scan range
-        stack_ = std::move(stack);
-      }
-    }
-
-    /*########################################################################*
-     * Internal member variables
-     *########################################################################*/
-
-    /// @brief The stack of iterators for each level.
-    IterStack stack_{};
-
-    /// @brief A copy of the record in a current position.
-    Record record_{};
-
-    /// @brief The offset value of a current position.
-    int64_t offset_{0};
-
-    /// @brief The length of the end key if it exists.
-    int64_t end_key_len_{0};
-
-    /// @brief A flag for indicating this scanning has the end key.
-    bool has_end_key_{false};
-
-    /// @brief A flag for indicating the end position is closed-interval.
-    bool end_is_closed_{false};
-
-    /// @brief The actual key data of a current position.
-    uint8_t key_[kMaxKeySize]{};
-
-    /// @brief The actual key data of the end key.
-    uint8_t end_key_[kMaxKeySize]{};
-  };
+  class Iterator;
 
   /*##########################################################################*
    * Public constructors and assignment operators
@@ -846,77 +420,492 @@ class Art
     return true;
   }
 
+  /*##########################################################################*
+   * Public type definitions
+   *##########################################################################*/
+
+  class Iterator
+  {
+    /*########################################################################*
+     * Type aliases
+     *########################################################################*/
+
+    using IterStack = std::vector<NodeIter>;
+
+   public:
+    /*########################################################################*
+     * Public constructors and assignment operators
+     *########################################################################*/
+
+    /**
+     * @brief Construct an empty iterator.
+     *
+     */
+    constexpr Iterator() = default;
+
+    /**
+     * @brief Construct a new iterator object.
+     *
+     * @param begin_key A pair of a begin key and its openness (true=closed).
+     * @param end_key A pair of an end key and its openness (true=closed).
+     * @param root The root node of a tree.
+     */
+    Iterator(  //
+        const ScanKey& begin_key,
+        const ScanKey& end_key,
+        Node* root)
+    {
+      // check the end key for scanning
+      if (end_key) {
+        const auto& [e_key, e_len, e_closed] = *end_key;
+        std::memcpy(end_key_, ConvertToBinaryData(e_key), e_len);
+        end_key_len_ = static_cast<int64_t>(e_len);
+        end_is_closed_ = e_closed;
+        has_end_key_ = true;
+      }
+
+      if (begin_key) {
+        // copy the search key to this instance
+        const auto& [key, key_len, closed] = *begin_key;
+        std::memcpy(key_, ConvertToBinaryData(key), key_len);
+        SearchTargetNode(root, static_cast<int64_t>(key_len), closed);
+      } else {
+        // if the begin key is null, the iterator begins from a root node
+        stack_.emplace_back(root);
+        record_ = root->GetRecord();
+        offset_ = -1;
+      }
+
+      // the begin position may not have a live record
+      if (!stack_.empty() && !record_.HasPayload()) {
+        ++(*this);
+      }
+
+      // an open begin key may be found in the header of a child node
+      if (begin_key && !std::get<2>(*begin_key) && !stack_.empty()) {
+        const auto& [key, key_len, closed] = *begin_key;
+        if (GetKeyLength() == key_len
+            && std::memcmp(key_, ConvertToBinaryData(key), key_len) == 0) {
+          ++(*this);
+        }
+      }
+    }
+
+    Iterator(Iterator&&) noexcept = default;
+    auto operator=(Iterator&&) noexcept -> Iterator& = default;
+
+    // forbid copying
+    Iterator(const Iterator&) = delete;
+    auto operator=(const Iterator&) -> Iterator& = delete;
+
+    /*########################################################################*
+     * Public destructors
+     *########################################################################*/
+
+    ~Iterator() = default;
+
+    /*########################################################################*
+     * Public operators for iterators
+     *########################################################################*/
+
+    /**
+     * @retval true if this iterator indicates a live record.
+     * @retval false otherwise.
+     */
+    [[nodiscard]]
+    explicit
+    operator bool() const noexcept
+    {
+      return !stack_.empty();
+    }
+
+    /**
+     * @retval 1st: A key indicated by the iterator.
+     * @retval 2nd: A payload indicated by the iterator.
+     */
+    [[nodiscard]]
+    auto
+    operator*() const  //
+        -> std::pair<Key, ReadOnly<Payload>>
+    {
+      return {GetKey(), GetPayload()};
+    }
+
+    /**
+     * @brief Forward the iterator to the next live record.
+     *
+     */
+    void
+    operator++()
+    {
+      do {
+        Forward();
+      } while (!stack_.empty() && !record_.HasPayload());
+    }
+
+    /*########################################################################*
+     * Public APIs
+     *########################################################################*/
+
+    /**
+     * @return A key indicated by the iterator.
+     * @note For variable-length keys, this function returns the pointer to an
+     * internal buffer, which is invalidated by forwarding or destructing this
+     * iterator.
+     */
+    [[nodiscard]]
+    auto
+    GetKey() const  //
+        -> Key
+    {
+      return ConvertFromBinaryData<Key>(key_);
+    }
+
+    /**
+     * @return A payload indicated by the iterator.
+     * @note For variable-length payloads, this function returns the pointer to
+     * the payload in this tree, which is invalidated by modifying the record.
+     */
+    [[nodiscard]]
+    auto
+    GetPayload() const  //
+        -> ReadOnly<Payload>
+    {
+      if constexpr (kIsVarPay) {
+        return static_cast<ReadOnly<Payload>>(record_.GetPayloadAddr());
+      } else {
+        Payload payload{};
+        record_.CopyPayload(&payload);
+        return payload;
+      }
+    }
+
+    /**
+     * @return The length of a key indicated by the iterator.
+     */
+    [[nodiscard]]
+    constexpr auto
+    GetKeyLength() const noexcept  //
+        -> size_t
+    {
+      return static_cast<size_t>(offset_ + 1);
+    }
+
+    /**
+     * @return The length of a payload indicated by the iterator.
+     */
+    [[nodiscard]]
+    auto
+    GetPayloadLength() const  //
+        -> size_t
+    {
+      return record_.GetPayloadLength();
+    }
+
+   private:
+    /*########################################################################*
+     * Internal constants
+     *########################################################################*/
+
+    /// @brief The maximum size of keys.
+    static constexpr size_t kMaxKeySize = component::MaxKeySize<Key>();
+
+    /*########################################################################*
+     * Internal utilities for forwarding
+     *########################################################################*/
+
+    /**
+     * @brief Forward this iterator to the next position.
+     *
+     * Note that the next position may not have a live record.
+     */
+    void
+    Forward()
+    {
+      if (record_.HasChild()) {
+        // go down to the next level
+        auto* child = record_.GetChild();
+        record_ = child->GetRecord();
+        if (CompareWithEndKey(offset_) < 0) {
+          // keep parent nodes for backtracking
+          stack_.emplace_back(child);
+        } else {
+          // this path is on the rightmost of a scan range, so just go down
+          stack_.front() = NodeIter{child};
+        }
+        // stop at the header position because it may include a payload
+        return;
+      }
+
+      auto* iter = &stack_.back();
+      if (iter->IsEmpty()) {
+        // if a current position is the header of the rightmost nodes, check a prefix
+        auto* node = iter->GetNode();
+        if (has_end_key_ && stack_.size() == 1) {
+          const auto cmp = node->PrefixCmp(end_key_, end_key_len_);
+          if (cmp > 0) {  // a current position exceeds the end key
+            stack_.clear();
+            return;
+          }
+          if (cmp < 0) {  // all the remaining child nodes are in the scan range
+            has_end_key_ = false;
+          }
+        }
+
+        // copy a prefix to a current key
+        node->CopyPrefixTo(key_, ++offset_);
+      }
+
+      // forward the iterator
+      ++(*iter);
+      while (iter->IsEnd()) {
+        // backtrack to the upper level
+        stack_.pop_back();
+        if (stack_.empty()) return;  // scanning has finished
+        iter = &stack_.back();
+        offset_ = iter->GetNode()->GetLevel();
+        ++(*iter);
+      }
+
+      // update a current record and check the end condition
+      GetRecordFrom(*iter);
+      if (CompareWithEndKey(offset_) > 0) {
+        stack_.clear();  // a current position exceeds the end key
+      }
+    }
+
+    /**
+     * @brief Copy a key/value pair from the record region of a corresponding
+     * node.
+     *
+     * @param iter The internal iterator of a current position.
+     */
+    void
+    GetRecordFrom(  //
+        const NodeIter& iter)
+    {
+      if (iter.IsEnd()) {
+        record_ = Record{};
+        return;
+      }
+      std::tie(key_[offset_], record_) = *iter;
+    }
+
+    /*########################################################################*
+     * Internal utilities
+     *########################################################################*/
+
+    /**
+     * @retval A negative value if the iterator does not reach the end key.
+     * @retval A positive value if the iterator has exceeded the end key.
+     * @retval zero if the iterator partially/completely matches the end key.
+     */
+    [[nodiscard]]
+    auto
+    CompareWithEndKey(              //
+        const size_t offset) const  //
+        -> int
+    {
+      if (!has_end_key_ || stack_.size() > 1) return -1;
+
+      const int cur_key = key_[offset];
+      const int end_key = end_key_[offset];
+      const auto cmp = cur_key - end_key;
+      const size_t bottom_offset = end_key_len_ - 1;
+      return (!end_is_closed_ && offset == bottom_offset && cmp == 0) ? 1 : cmp;
+    }
+
+    /**
+     * @brief Search and stack nodes/iterators for scanning.
+     *
+     * Note that this function assumes that a search key is copied in `key_`
+     * before calling this function.
+     *
+     * @param node A root node for searching.
+     * @param key_len The length of a search key.
+     * @param closed A flag for indicating the begin position is
+     * closed-interval.
+     */
+    void
+    SearchTargetNode(  //
+        Node* node,
+        const int64_t key_len,
+        const bool closed)
+    {
+      // check the leftmost path to find the begin position
+      IterStack stack{};
+      while (true) {
+        // check a compressed key
+        const auto p_cmp = node->PrefixCmp(key_, key_len);
+        if (p_cmp < 0) {
+          // the prefix is smaller than the begin key
+          record_ = Record{};  // ignore the current position in a parent node
+          --offset_;
+          break;
+        }
+
+        // the prefix is larger than or equal to the begin key
+        node->CopyPrefixTo(key_, offset_);
+        if (p_cmp > 0 || offset_ >= key_len) {
+          // the prefix exceeds the begin key
+          GetRecordFrom(stack.emplace_back(node, 0));  // update key_ and record_
+          break;
+        }
+
+        // the current node has the same prefix, so search a record region
+        const auto partial_key = key_[offset_];
+        const auto& iter = stack.emplace_back(node, partial_key, kClosed);
+        const auto is_end = iter.IsEnd();
+        GetRecordFrom(iter);  // update key_ and record_
+
+        // check a current record
+        if (is_end || key_[offset_] > partial_key) break;  // exceed the search key
+        if (offset_ + 1 == key_len) {
+          // found the search key
+          if (closed) break;
+          if (!record_.HasChild()) {
+            record_ = Record{};  // ignore the current position
+          }
+          // otherwise, go down to the child because its header may have the
+          // search key (the constructor skips it for open intervals)
+          break;
+        }
+
+        // go down to the next level
+        if (!record_.HasChild()) {
+          // there is no child node, so begin from the next record
+          record_ = Record{};  // ignore the current position
+          break;
+        }
+        node = record_.GetChild();
+        ++offset_;
+      }
+
+      // compare the current path with the end key and remove useless nodes
+      if (has_end_key_) {
+        size_t offset = 0;
+        for (auto&& iter : stack) {
+          if (!stack_.empty()) {
+            // parents' prefix is smaller than the end key, so copy all the remaining nodes
+            stack_.emplace_back(std::move(iter));
+            continue;
+          }
+
+          const auto* node = iter.GetNode();
+          offset += node->GetPrefixLength();
+          const auto p_cmp = node->PrefixCmp(end_key_, end_key_len_);
+          const auto r_cmp = CompareWithEndKey(offset++);
+          if (p_cmp > 0 || (p_cmp >= 0 && r_cmp > 0)) {
+            // the prefix is larger than the end key
+            break;
+          }
+          if (p_cmp < 0 || r_cmp < 0 || &iter == &stack.back()) {
+            // the prefix is smaller than the end key (or the current record matches the
+            // closed end key in the bottom node), so the partial tree is to be scanned
+            has_end_key_ = p_cmp == 0;
+            stack_.emplace_back(std::move(iter));
+            continue;
+          }
+          // the prefix is the same as the end key, so we can ignore a current node in scanning
+        }
+      } else {
+        // all the traversed nodes are in the scan range
+        stack_ = std::move(stack);
+      }
+    }
+
+    /*########################################################################*
+     * Internal member variables
+     *########################################################################*/
+
+    /// @brief The stack of iterators for each level.
+    IterStack stack_{};
+
+    /// @brief A copy of the record in a current position.
+    Record record_{};
+
+    /// @brief The offset value of a current position.
+    int64_t offset_{0};
+
+    /// @brief The length of the end key if it exists.
+    int64_t end_key_len_{0};
+
+    /// @brief A flag for indicating this scanning has the end key.
+    bool has_end_key_{false};
+
+    /// @brief A flag for indicating the end position is closed-interval.
+    bool end_is_closed_{false};
+
+    /// @brief The actual key data of a current position.
+    uint8_t key_[kMaxKeySize]{};
+
+    /// @brief The actual key data of the end key.
+    uint8_t end_key_[kMaxKeySize]{};
+  };
+
  private:
   /*##########################################################################*
-   * Internal utilities for public APIs
+   * Internal constants
+   *##########################################################################*/
+
+  /// @brief A flag for indicating variable-length keys.
+  static constexpr bool kIsVarKey = IsVarLenData<Key>();
+
+  /// @brief The maximum size of keys.
+  static constexpr size_t kMaxKeySize = component::MaxKeySize<Key>();
+
+  /// @brief A flag for indicating variable-length payloads.
+  static constexpr bool kIsVarPay = IsVarLenData<Payload>();
+
+  /// @brief The maximum size of payloads.
+  static constexpr size_t kMaxPaySize = component::MaxPaySize<Payload>();
+
+  /*##########################################################################*
+   * Internal utility functions
    *##########################################################################*/
 
   /**
-   * @brief Check whether a given key length is valid.
+   * @brief Search a leaf node by using a given key.
    *
-   * Variable-length keys must have from one to `kMaxVarKeySize` bytes, and
-   * fixed-length keys must have just `sizeof(Key)` bytes.
+   * Note that if there is no completely matched path with the given key, a
+   * returned stack will contain only nodes with the same prefix as the given
+   * key.
    *
-   * @param key_len The length of a target key.
-   * @throws std::invalid_argument if the key length is invalid.
+   * @param key A binary key.
+   * @param key_len The length of a key.
+   * @return A stack of traversed nodes with its offset.
    */
-  static void
-  VerifyKeyLength(  //
-      const size_t key_len)
+  auto
+  SearchTargetNode(  //
+      const uint8_t* key,
+      const int64_t key_len) const  //
+      -> Stack
   {
-    if constexpr (kIsVarKey) {
-      if (key_len == 0 || key_len > kMaxVarKeySize) [[unlikely]] {
-        throw std::invalid_argument{"The key length must be in [1, kMaxVarKeySize]."};
-      }
-    } else {
-      if (key_len != sizeof(Key)) [[unlikely]] {
-        throw std::invalid_argument{"The key length must be equal to sizeof(Key)."};
-      }
-    }
-  }
+    Stack stack{};
+    stack.reserve(sizeof(Key));
+    auto* node = root_;
+    int64_t offset = 0;
+    stack.emplace_back(node, offset);
 
-  /**
-   * @brief Check whether a given payload length is valid.
-   *
-   * Variable-length payloads must have at most `kMaxVarPaySize` bytes, and
-   * fixed-length payloads must have just `sizeof(Payload)` bytes.
-   *
-   * @param pay_len The length of a target payload.
-   * @throws std::invalid_argument if the payload length is invalid.
-   */
-  static void
-  VerifyPayloadLength(  //
-      const size_t pay_len)
-  {
-    if constexpr (kIsVarPay) {
-      if (pay_len > kMaxVarPaySize) [[unlikely]] {
-        throw std::invalid_argument{"The payload length must be in [0, kMaxVarPaySize]."};
+    while (node->HasSamePrefixWith(key, key_len, offset)) {
+      if (offset + 1 >= key_len) {
+        // reach the leaf node for a given key
+        stack.back().second = offset;
+        break;
       }
-    } else {
-      if (pay_len != sizeof(Payload)) [[unlikely]] {
-        throw std::invalid_argument{"The payload length must be equal to sizeof(Payload)."};
-      }
-    }
-  }
 
-  /**
-   * @brief Check whether given scan keys have valid lengths.
-   *
-   * @param begin_key A begin key of a range scan (if it exists).
-   * @param end_key An end key of a range scan (if it exists).
-   * @throws std::invalid_argument if the length of a given key is invalid.
-   */
-  static void
-  VerifyScanKeys(  //
-      const ScanKey& begin_key,
-      const ScanKey& end_key)
-  {
-    if (begin_key) {
-      VerifyKeyLength(std::get<1>(*begin_key));
+      // go down to the next level
+      const auto record = node->SearchRecord(key[offset]);
+      if (!record || !record.HasChild()) {
+        stack.emplace_back(nullptr, offset);  // set a dummy pointer with offset
+        break;
+      }
+      node = record.GetChild();
+      ++offset;
+      stack.emplace_back(node, offset);
     }
-    if (end_key) {
-      VerifyKeyLength(std::get<1>(*end_key));
-    }
+
+    return stack;
   }
 
   /**
@@ -974,10 +963,6 @@ class Art
     record.SetPayload(&(merged[0]), merged_len);
   }
 
-  /*##########################################################################*
-   * Internal utilities for nodes
-   *##########################################################################*/
-
   /**
    * @brief Delete child nodes recursively.
    *
@@ -1000,6 +985,10 @@ class Art
     node->GetPayloadRef().Clear();
     Node::Delete(node);
   }
+
+  /*##########################################################################*
+   * Internal structure modification operations
+   *##########################################################################*/
 
   /**
    * @brief Expand a given node to the upper capacity.
@@ -1073,10 +1062,6 @@ class Art
 
     Node::Delete(node);
   }
-
-  /*##########################################################################*
-   * Internal utilities
-   *##########################################################################*/
 
   /**
    * @brief Create and insert new nodes for a given key/payload pair.
@@ -1158,48 +1143,76 @@ class Art
     parent->UpdateChild(parent_key, new_inner);
   }
 
+  /*##########################################################################*
+   * Internal verifiers
+   *##########################################################################*/
+
   /**
-   * @brief Search a leaf node by using a given key.
+   * @brief Check whether a given key length is valid.
    *
-   * Note that if there is no completely matched path with the given key, a
-   * returned stack will contain only nodes with the same prefix as the given
-   * key.
+   * Variable-length keys must have from one to `kMaxVarKeySize` bytes, and
+   * fixed-length keys must have just `sizeof(Key)` bytes.
    *
-   * @param key A binary key.
-   * @param key_len The length of a key.
-   * @return A stack of traversed nodes with its offset.
+   * @param key_len The length of a target key.
+   * @throws std::invalid_argument if the key length is invalid.
    */
-  auto
-  SearchTargetNode(  //
-      const uint8_t* key,
-      const int64_t key_len) const  //
-      -> Stack
+  static void
+  VerifyKeyLength(  //
+      const size_t key_len)
   {
-    Stack stack{};
-    stack.reserve(sizeof(Key));
-    auto* node = root_;
-    int64_t offset = 0;
-    stack.emplace_back(node, offset);
-
-    while (node->HasSamePrefixWith(key, key_len, offset)) {
-      if (offset + 1 >= key_len) {
-        // reach the leaf node for a given key
-        stack.back().second = offset;
-        break;
+    if constexpr (kIsVarKey) {
+      if (key_len == 0 || key_len > kMaxVarKeySize) [[unlikely]] {
+        throw std::invalid_argument{"The key length must be in [1, kMaxVarKeySize]."};
       }
-
-      // go down to the next level
-      const auto record = node->SearchRecord(key[offset]);
-      if (!record || !record.HasChild()) {
-        stack.emplace_back(nullptr, offset);  // set a dummy pointer with offset
-        break;
+    } else {
+      if (key_len != sizeof(Key)) [[unlikely]] {
+        throw std::invalid_argument{"The key length must be equal to sizeof(Key)."};
       }
-      node = record.GetChild();
-      ++offset;
-      stack.emplace_back(node, offset);
     }
+  }
 
-    return stack;
+  /**
+   * @brief Check whether a given payload length is valid.
+   *
+   * Variable-length payloads must have at most `kMaxVarPaySize` bytes, and
+   * fixed-length payloads must have just `sizeof(Payload)` bytes.
+   *
+   * @param pay_len The length of a target payload.
+   * @throws std::invalid_argument if the payload length is invalid.
+   */
+  static void
+  VerifyPayloadLength(  //
+      const size_t pay_len)
+  {
+    if constexpr (kIsVarPay) {
+      if (pay_len > kMaxVarPaySize) [[unlikely]] {
+        throw std::invalid_argument{"The payload length must be in [0, kMaxVarPaySize]."};
+      }
+    } else {
+      if (pay_len != sizeof(Payload)) [[unlikely]] {
+        throw std::invalid_argument{"The payload length must be equal to sizeof(Payload)."};
+      }
+    }
+  }
+
+  /**
+   * @brief Check whether given scan keys have valid lengths.
+   *
+   * @param begin_key A begin key of a range scan (if it exists).
+   * @param end_key An end key of a range scan (if it exists).
+   * @throws std::invalid_argument if the length of a given key is invalid.
+   */
+  static void
+  VerifyScanKeys(  //
+      const ScanKey& begin_key,
+      const ScanKey& end_key)
+  {
+    if (begin_key) {
+      VerifyKeyLength(std::get<1>(*begin_key));
+    }
+    if (end_key) {
+      VerifyKeyLength(std::get<1>(*end_key));
+    }
   }
 
   /*##########################################################################*
