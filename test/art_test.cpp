@@ -18,6 +18,7 @@
 #include "dbgroup/index/art/art.hpp"
 
 // C++ standard libraries
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -266,6 +267,67 @@ class ArtFixture : public testing::Test
       records.emplace_back(iter.GetKey(), iter.GetPayload());
     }
     return records;
+  }
+
+  /**
+   * @param index A target index.
+   * @param begin_key A begin key if it exists.
+   * @param end_key An end key if it exists.
+   * @return All the records in a given range in backward order.
+   */
+  static auto
+  ScanAllBackward(  //
+      VarIndex& index,
+      const VarScanKey& begin_key = std::nullopt,
+      const VarScanKey& end_key = std::nullopt)  //
+      -> VarRecords
+  {
+    VarRecords records{};
+    for (auto&& iter = index.ScanBackward(begin_key, end_key); iter; ++iter) {
+      records.emplace_back(std::string(iter.GetKey(), iter.GetKeyLength()), iter.GetPayload());
+    }
+    return records;
+  }
+
+  /**
+   * @param index A target index.
+   * @param begin_key A begin key if it exists.
+   * @param end_key An end key if it exists.
+   * @return All the records in a given range in backward order.
+   */
+  static auto
+  ScanAllBackward(  //
+      FixIndex& index,
+      const FixScanKey& begin_key = std::nullopt,
+      const FixScanKey& end_key = std::nullopt)  //
+      -> FixRecords
+  {
+    FixRecords records{};
+    for (auto&& iter = index.ScanBackward(begin_key, end_key); iter; ++iter) {
+      records.emplace_back(iter.GetKey(), iter.GetPayload());
+    }
+    return records;
+  }
+
+  /**
+   * @brief Check a backward scan returns the reversed result of a forward scan.
+   *
+   * @tparam Index A class of indexes.
+   * @tparam ScanKey A class of scan keys.
+   * @param index A target index.
+   * @param begin_key A begin key if it exists.
+   * @param end_key An end key if it exists.
+   */
+  template <class Index, class ScanKey>
+  static void
+  VerifyBackwardScan(  //
+      Index& index,
+      const ScanKey& begin_key,
+      const ScanKey& end_key)
+  {
+    auto&& expected = ScanAll(index, begin_key, end_key);
+    std::reverse(expected.begin(), expected.end());
+    ASSERT_EQ(ScanAllBackward(index, begin_key, end_key), expected);
   }
 
   /**
@@ -711,6 +773,89 @@ TYPED_TEST(ArtFixture, ScanWithBoundaryPartialKeysInEachNodeType)
                                    TestFixture::ToScanKey(kMaxPartialKey, true));
     ASSERT_EQ(records.size(), cap) << "cap: " << cap;
   }
+}
+
+/*############################################################################*
+ * Test definitions: backward scans
+ *############################################################################*/
+
+TYPED_TEST(ArtFixture, BackwardScansWithPrefixKeysReverseForwardScans)
+{
+  constexpr size_t kLen = 12;
+  typename TestFixture::VarIndex index{};
+  std::vector<std::string> keys{};
+  const auto& base = TestFixture::MakeKey(kLen, 'm');
+  keys.emplace_back(base);
+  for (size_t i = 0; i < kLen; ++i) {
+    for (const auto c : {'l', 'n'}) {
+      auto key = base;
+      key[i] = c;
+      keys.emplace_back(std::move(key));
+    }
+    if (i > 0) {
+      keys.emplace_back(base.substr(0, i));
+    }
+  }
+  for (size_t i = 0; i < keys.size(); ++i) {
+    TestFixture::Write(index, keys[i], i);
+  }
+
+  // check all the combinations of boundary keys
+  auto bounds = keys;
+  bounds.emplace_back("a");  // a key smaller than all the keys
+  bounds.emplace_back("z");  // a key larger than all the keys
+  std::vector<typename TestFixture::VarScanKey> scan_keys = {std::nullopt};
+  for (auto& key : bounds) {
+    scan_keys.emplace_back(TestFixture::ToScanKey(key, true));
+    scan_keys.emplace_back(TestFixture::ToScanKey(key, false));
+  }
+  for (const auto& begin_key : scan_keys) {
+    for (const auto& end_key : scan_keys) {
+      TestFixture::VerifyBackwardScan(index, begin_key, end_key);
+    }
+  }
+}
+
+TYPED_TEST(ArtFixture, BackwardScansWithBoundaryPartialKeysReverseForwardScans)
+{
+  for (const auto cap : kNodeCapacities) {
+    typename TestFixture::FixIndex index{};
+    const auto& keys = TestFixture::MakePartialKeys(cap);
+    const auto next_key = kMaxPartialKey + 1;  // a key in another node
+    for (const auto key : keys) {
+      index.Write(key, TestFixture::MakePayload(key));
+    }
+    index.Write(next_key, TestFixture::MakePayload(next_key));
+
+    std::vector<typename TestFixture::FixScanKey> scan_keys = {std::nullopt};
+    for (const uint64_t key :
+         {0UL, 1UL, keys[1], kMaxPartialKey - 1, kMaxPartialKey, next_key, next_key + 1}) {
+      scan_keys.emplace_back(TestFixture::ToScanKey(key, true));
+      scan_keys.emplace_back(TestFixture::ToScanKey(key, false));
+    }
+    for (const auto& begin_key : scan_keys) {
+      for (const auto& end_key : scan_keys) {
+        TestFixture::VerifyBackwardScan(index, begin_key, end_key);
+      }
+    }
+  }
+}
+
+TYPED_TEST(ArtFixture, BackwardScansSkipDeletedRecords)
+{
+  typename TestFixture::FixIndex index{};
+  for (uint64_t key = 0; key < kRecNum; ++key) {
+    index.Write(key, TestFixture::MakePayload(key));
+  }
+  for (uint64_t key = 0; key < kRecNum; key += 3) {
+    index.Delete(key);
+  }
+  TestFixture::VerifyBackwardScan(index, typename TestFixture::FixScanKey{},
+                                  typename TestFixture::FixScanKey{});
+
+  // an empty index returns no records
+  typename TestFixture::FixIndex empty_index{};
+  EXPECT_TRUE(TestFixture::ScanAllBackward(empty_index).empty());
 }
 
 /*############################################################################*

@@ -222,13 +222,25 @@ class NodeIterator
    *##########################################################################*/
 
   /**
-   * @return A forwarded iterator.
+   * @return A forward iterator.
    */
   auto
   operator++()  //
       -> NodeIterator&
   {
     node_->Visit([&](auto* n) { ++GetIter(n); });
+    return *this;
+  }
+
+  /**
+   * @return A backward iterator.
+   * @note If there is no previous record, this iterator indicates a header.
+   */
+  auto
+  operator--()  //
+      -> NodeIterator&
+  {
+    node_->Visit([&](auto* n) { --GetIter(n); });
     return *this;
   }
 

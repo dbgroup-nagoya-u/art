@@ -97,7 +97,9 @@ class Art
   /**
    * @brief A class for iterating through scan results.
    *
+   * @tparam kForward A flag for indicating forward or backward order.
    */
+  template <bool kForward = true>
   class Iterator;
 
   /*##########################################################################*
@@ -191,10 +193,29 @@ class Art
   Scan(  //
       const ScanKey& begin_key = std::nullopt,
       const ScanKey& end_key = std::nullopt)  //
-      -> Iterator
+      -> Iterator<true>
   {
     VerifyScanKeys(begin_key, end_key);
-    return Iterator{begin_key, end_key, root_};
+    return Iterator<true>{begin_key, end_key, root_};
+  }
+
+  /**
+   * @brief Perform a range scan in backward order with given keys.
+   *
+   * @param begin_key A pair of a begin key and its openness (true=closed).
+   * @param end_key A pair of an end key and its openness (true=closed).
+   * @return An iterator for accessing the records in backward order.
+   * @throws std::invalid_argument if the length of a given key is invalid.
+   */
+  [[nodiscard]]
+  auto
+  ScanBackward(  //
+      const ScanKey& begin_key = std::nullopt,
+      const ScanKey& end_key = std::nullopt)  //
+      -> Iterator<false>
+  {
+    VerifyScanKeys(begin_key, end_key);
+    return Iterator<false>{begin_key, end_key, root_};
   }
 
   /*##########################################################################*
@@ -547,6 +568,7 @@ class Art
    * Public type definitions
    *##########################################################################*/
 
+  template <bool kForward>
   class Iterator
   {
     /*########################################################################*
@@ -595,30 +617,51 @@ class Art
         const ScanKey& end_key,
         Node* root)
     {
-      SetEndKey(end_key);
-      if (begin_key) {
-        // copy the search key to this instance
-        const auto& [key, key_len, closed] = *begin_key;
-        std::memcpy(key_, ConvertToBinaryData(key), key_len);
-        TrimStackWithEndKey(SearchBeginPath(root, static_cast<int64_t>(key_len), closed));
-      } else {
-        MoveToLeftmost(root);
-      }
+      if constexpr (kForward) {
+        SetEndKey(end_key);
+        if (begin_key) {
+          // copy the search key to this instance
+          const auto& [key, key_len, closed] = *begin_key;
+          std::memcpy(key_, ConvertToBinaryData(key), key_len);
+          TrimStackWithEndKey(SearchBeginPath(root, static_cast<int64_t>(key_len), closed));
+        } else {
+          MoveToLeftmost(root);
+        }
 
-      // the begin position may not have a live record
-      if (!stack_.empty() && !record_.HasPayload()) {
-        ++(*this);
-      }
-
-      // an open begin key may be found in the header of a child node
-      if (begin_key && !std::get<2>(*begin_key) && !stack_.empty()) {
-        const auto& [key, key_len, closed] = *begin_key;
-        if (GetKeyLength() == key_len
-            && std::memcmp(key_, ConvertToBinaryData(key), key_len) == 0) {
+        // the begin position may not have a live record
+        if (!stack_.empty() && !record_.HasPayload()) {
           ++(*this);
         }
+
+        // an open begin key may be found in the header of a child node
+        if (begin_key && !std::get<2>(*begin_key) && !stack_.empty()) {
+          const auto& [key, key_len, closed] = *begin_key;
+          if (GetKeyLength() == key_len
+              && std::memcmp(key_, ConvertToBinaryData(key), key_len) == 0) {
+            ++(*this);
+          }
+        }
+        FetchPayload();
+      } else {
+        // backward scans end at the begin key
+        SetEndKey(begin_key);
+        if (end_key) {
+          // copy the search key to this instance
+          const auto& [key, key_len, closed] = *end_key;
+          std::memcpy(key_, ConvertToBinaryData(key), key_len);
+          SearchEndPath(root, static_cast<int64_t>(key_len), closed);
+        } else {
+          MoveToRightmost(root);
+        }
+
+        // the begin position may not have a live record
+        if (!stack_.empty() && !record_.HasPayload()) {
+          ++(*this);
+        } else {
+          StopIfBeyondEndKey();
+          FetchPayload();
+        }
       }
-      FetchPayload();
     }
 
     Iterator(Iterator&&) noexcept = default;
@@ -668,9 +711,16 @@ class Art
     void
     operator++()
     {
-      do {
-        Forward();
-      } while (!stack_.empty() && !record_.HasPayload());
+      if constexpr (kForward) {
+        do {
+          Forward();
+        } while (!stack_.empty() && !record_.HasPayload());
+      } else {
+        do {
+          Backward();
+        } while (!stack_.empty() && !record_.HasPayload());
+        StopIfBeyondEndKey();
+      }
       FetchPayload();
     }
 
@@ -786,6 +836,19 @@ class Art
     }
 
     /**
+     * @brief Begin backward scanning from the last record of a root node.
+     *
+     * @param root The root node of a tree.
+     */
+    void
+    MoveToRightmost(  //
+        Node* root)
+    {
+      stack_.emplace_back(MakeLevel(root));
+      MoveToLastRecord();
+    }
+
+    /**
      * @brief Search the begin position along the path of the begin key.
      *
      * Note that this function assumes that the begin key is copied in `key_`
@@ -861,6 +924,82 @@ class Art
     }
 
     /**
+     * @brief Search the begin position of backward scans along the end key.
+     *
+     * Note that this function assumes that the end key is copied in `key_`
+     * before calling this function.
+     *
+     * @param node A root node for searching.
+     * @param key_len The length of the end key.
+     * @param closed A flag for indicating the end key is closed-interval.
+     */
+    void
+    SearchEndPath(  //
+        Node* node,
+        const int64_t key_len,
+        const bool closed)
+    {
+      int64_t offset = 0;
+      while (true) {
+        // check a compressed key in the snapshot of a current node
+        auto&& level = MakeLevel(node);
+        auto* snapshot = level.iter.GetNode();
+        const auto p_cmp = snapshot->PrefixCmp(key_, key_len);
+        if (p_cmp > 0) {
+          // the subtree exceeds the end key, so begin from the previous record
+          pool_.emplace_back(std::move(level.snapshot));
+          MoveToPrevRecord();
+          return;
+        }
+        if (p_cmp < 0) {
+          // all the records in the subtree precede the end key
+          stack_.emplace_back(std::move(level));
+          MoveToLastRecord();
+          return;
+        }
+        if (snapshot->GetLevel() >= static_cast<size_t>(key_len)) {
+          // the end key ends in the prefix, so only the header precedes it
+          stack_.emplace_back(std::move(level));
+          LoadPosition();
+          return;
+        }
+
+        // the current node has the same prefix, so search a record region
+        snapshot->CopyPrefixTo(key_, offset);
+        const auto partial_key = key_[offset];
+        level.iter = NodeIter{snapshot, partial_key, kClosed};
+        auto& iter = stack_.emplace_back(std::move(level)).iter;
+        if (iter.IsEnd() || (*iter).first != partial_key) {
+          // the end key does not exist in this node
+          MoveToPrevRecord();
+          return;
+        }
+
+        LoadPosition();
+        if (offset + 1 == key_len) {
+          // found the end key
+          if (record_.HasChild()) {
+            if (!closed) {
+              MoveToPrevRecord();  // the child node only has larger keys
+              return;
+            }
+            // the header of the child node may have the end key
+            stack_.emplace_back(MakeLevel(record_.GetChild()));
+            LoadPosition();
+          } else if (!closed) {
+            MoveToPrevRecord();
+          }
+          return;
+        }
+
+        // go down to the next level if possible
+        if (!record_.HasChild()) return;  // the current key precedes the end key
+        node = record_.GetChild();
+        ++offset;
+      }
+    }
+
+    /**
      * @brief Move the levels of a given stack into this iterator, removing
      * upper levels that are not required for the scan range.
      *
@@ -904,7 +1043,7 @@ class Art
     }
 
     /*########################################################################*
-     * Internal utilities for forwarding
+     * Internal utilities for forward scans
      *########################################################################*/
 
     /**
@@ -1011,6 +1150,140 @@ class Art
     }
 
     /**
+     * @param offset The offset of a current partial key.
+     * @retval A negative value if the iterator does not reach the end key.
+     * @retval A positive value if the iterator has exceeded the end key.
+     * @retval zero if the iterator partially/completely matches the end key.
+     * @note This function assumes that the end key exists and the preceding
+     * partial keys match it (i.e., a current level is on the path of the end
+     * key).
+     */
+    [[nodiscard]]
+    auto
+    CompareWithEndKey(              //
+        const size_t offset) const  //
+        -> int
+    {
+      if (offset >= static_cast<size_t>(end_key_len_)) return 1;  // longer than the end key
+
+      const int cur_key = key_[offset];
+      const int end_key = end_key_[offset];
+      const auto cmp = cur_key - end_key;
+      const size_t bottom_offset = end_key_len_ - 1;
+      return (!end_is_closed_ && offset == bottom_offset && cmp == 0) ? 1 : cmp;
+    }
+
+    /*########################################################################*
+     * Internal utilities for backward scans
+     *########################################################################*/
+
+    /**
+     * @brief Backward this iterator to the previous position.
+     *
+     * Note that the previous position may not have a live record.
+     */
+    void
+    Backward()
+    {
+      if (record_.HasChild()) {
+        GoDownToLastRecord();
+        return;
+      }
+
+      if (stack_.back().iter.IsEmpty()) {
+        // the header has been visited, so backtrack to the upper level
+        pool_.emplace_back(std::move(stack_.back().snapshot));
+        stack_.pop_back();
+        if (stack_.empty()) return;  // scanning has finished
+      }
+      MoveToPrevRecord();
+    }
+
+    /**
+     * @brief Go down to the last record of the child node of a current record.
+     *
+     * Note that this iterator stops at the header position of the child node
+     * if it has no records.
+     */
+    void
+    GoDownToLastRecord()
+    {
+      auto&& level = MakeLevel(record_.GetChild());
+      auto offset = offset_ + 1;
+      level.iter.GetNode()->CopyPrefixTo(key_, offset);
+      stack_.emplace_back(std::move(level));
+      MoveToLastRecord();
+    }
+
+    /**
+     * @brief Move the iterator of the top level to its previous record (or its
+     * header if there are no previous records).
+     *
+     */
+    void
+    MoveToPrevRecord()
+    {
+      --(stack_.back().iter);
+      LoadPosition();
+    }
+
+    /**
+     * @brief Stop backward scanning if a current key precedes the begin key.
+     *
+     */
+    void
+    StopIfBeyondEndKey()
+    {
+      if (stack_.empty() || end_key_len_ == 0) return;
+
+      const auto len = static_cast<int64_t>(GetKeyLength());
+      const auto cmp = std::memcmp(key_, end_key_, std::min(len, end_key_len_));
+      const auto beyond = (cmp != 0)              ? cmp < 0
+                          : (len != end_key_len_) ? len < end_key_len_
+                                                  : !end_is_closed_;
+      if (beyond) {
+        stack_.clear();
+      }
+    }
+
+    /**
+     * @brief Move the iterator of the top level to its last record (or its
+     * header if there are no records).
+     *
+     */
+    void
+    MoveToLastRecord()
+    {
+      auto& level = stack_.back();
+      level.iter = NodeIter{level.iter.GetNode(), size_t{k256}};
+      MoveToPrevRecord();
+    }
+
+    /**
+     * @brief Load the key and record at the position of the top level.
+     *
+     * Note that the header of a node corresponds to the partial key in its
+     * parent node.
+     */
+    void
+    LoadPosition()
+    {
+      const auto& iter = stack_.back().iter;
+      const auto* node = iter.GetNode();
+      if (iter.IsEmpty()) {
+        offset_ = static_cast<int64_t>(node->GetLevel() - node->GetPrefixLength()) - 1;
+        record_ = node->GetRecord();
+      } else {
+        offset_ = static_cast<int64_t>(node->GetLevel());
+        GetRecordFrom(iter);
+      }
+    }
+
+    /*########################################################################*
+     * Internal utilities
+     *########################################################################*/
+
+    /**
      * @brief Copy a key/value pair from the record region of a corresponding
      * node.
      *
@@ -1038,10 +1311,6 @@ class Art
       pay_len_ = record_.CopyPayload(&(payload_[0]));
     }
 
-    /*########################################################################*
-     * Internal utilities for snapshots
-     *########################################################################*/
-
     /**
      * @brief Create a level with the snapshot of a given node.
      *
@@ -1065,34 +1334,6 @@ class Art
       }
       auto* copy = snapshot.Copy(node);
       return Level{std::move(snapshot), NodeIter{copy}, on_end_path};
-    }
-
-    /*########################################################################*
-     * Internal utilities
-     *########################################################################*/
-
-    /**
-     * @param offset The offset of a current partial key.
-     * @retval A negative value if the iterator does not reach the end key.
-     * @retval A positive value if the iterator has exceeded the end key.
-     * @retval zero if the iterator partially/completely matches the end key.
-     * @note This function assumes that the end key exists and the preceding
-     * partial keys match it (i.e., a current level is on the path of the end
-     * key).
-     */
-    [[nodiscard]]
-    auto
-    CompareWithEndKey(              //
-        const size_t offset) const  //
-        -> int
-    {
-      if (offset >= static_cast<size_t>(end_key_len_)) return 1;  // longer than the end key
-
-      const int cur_key = key_[offset];
-      const int end_key = end_key_[offset];
-      const auto cmp = cur_key - end_key;
-      const size_t bottom_offset = end_key_len_ - 1;
-      return (!end_is_closed_ && offset == bottom_offset && cmp == 0) ? 1 : cmp;
     }
 
     /*########################################################################*

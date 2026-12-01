@@ -347,7 +347,7 @@ class Node256 : public NodeHeader<Payload>
     }
 
     /**
-     * @return A forwarded iterator.
+     * @return A forward iterator.
      */
     constexpr auto
     operator++()  //
@@ -355,6 +355,20 @@ class Node256 : public NodeHeader<Payload>
     {
       for (++pos_; pos_ < static_cast<int64_t>(k256) && node_->GetRecord(pos_).IsEmpty(); ++pos_) {
         // forward until the next non-empty key
+      }
+      return *this;
+    }
+
+    /**
+     * @return A backward iterator.
+     * @note If there is no previous record, this iterator indicates a header.
+     */
+    constexpr auto
+    operator--()  //
+        -> Iterator&
+    {
+      for (--pos_; pos_ >= 0 && node_->GetRecord(pos_).IsEmpty(); --pos_) {
+        // backward until the previous non-empty key
       }
       return *this;
     }

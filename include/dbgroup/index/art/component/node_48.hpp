@@ -351,7 +351,7 @@ class Node48 : public NodeHeader<Payload>
     }
 
     /**
-     * @return A forwarded iterator.
+     * @return A forward iterator.
      */
     constexpr auto
     operator++()  //
@@ -359,6 +359,21 @@ class Node48 : public NodeHeader<Payload>
     {
       ++pos_;
       SkipEmptyRecords();
+      return *this;
+    }
+
+    /**
+     * @return A backward iterator.
+     * @note If there is no previous record, this iterator indicates a header.
+     */
+    constexpr auto
+    operator--()  //
+        -> Iterator&
+    {
+      for (--pos_; pos_ >= 0; --pos_) {
+        const auto idx = node_->indexes_[pos_];
+        if (idx >= 0 && !node_->GetRecord(idx).IsEmpty()) break;
+      }
       return *this;
     }
 

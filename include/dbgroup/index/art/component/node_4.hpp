@@ -370,7 +370,7 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload>
         const Node4* node,
         const size_t pos)
         : node_{node}
-        , pos_{static_cast<int64_t>(pos)}
+        , pos_{std::min(static_cast<int64_t>(pos), static_cast<int64_t>(node->GetRecordCount()))}
         , end_pos_{static_cast<int64_t>(node_->GetRecordCount())}
     {
       ConstructSortedIndexes();
@@ -435,7 +435,7 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload>
     }
 
     /**
-     * @return A forwarded iterator.
+     * @return A forward iterator.
      */
     constexpr auto
     operator++()  //
@@ -443,6 +443,20 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload>
     {
       for (++pos_; pos_ < end_pos_ && node_->GetRecord(indexes_[pos_].second).IsEmpty(); ++pos_) {
         // forward until the next key
+      }
+      return *this;
+    }
+
+    /**
+     * @return A backward iterator.
+     * @note If there is no previous record, this iterator indicates a header.
+     */
+    constexpr auto
+    operator--()  //
+        -> Iterator&
+    {
+      for (--pos_; pos_ >= 0 && node_->GetRecord(indexes_[pos_].second).IsEmpty(); --pos_) {
+        // backward until the previous key
       }
       return *this;
     }
