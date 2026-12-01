@@ -20,6 +20,7 @@
 // C++ standard libraries
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <map>
 #include <optional>
@@ -36,7 +37,22 @@
 // local sources
 #include "dbgroup/index/art/utility.hpp"
 
-namespace dbgroup::index::art::test
+namespace dbgroup::index
+{
+/**
+ * @brief Treat C strings as variable-length keys in this test.
+ *
+ * @retval true always.
+ */
+template <>
+constexpr auto
+IsVarLenData<char*>() noexcept  //
+    -> bool
+{
+  return true;
+}
+
+namespace art::test
 {
 /*############################################################################*
  * Global constants and classes
@@ -665,4 +681,191 @@ TEST(ArtPayloadTest, NegativeSignedPayloadsAreReadCorrectly)
   }
 }
 
-}  // namespace dbgroup::index::art::test
+/*############################################################################*
+ * Test definitions: variable-length payloads
+ *############################################################################*/
+
+/**
+ * @brief A fixture class for variable-length payloads.
+ *
+ */
+class VarPayloadFixture : public testing::Test
+{
+ protected:
+  /*##########################################################################*
+   * Type aliases
+   *##########################################################################*/
+
+  using Index = Art<char*, std::byte*>;
+  using PayloadBuf = typename Index::PayloadBuf;
+
+  /*##########################################################################*
+   * Setup/Teardown
+   *##########################################################################*/
+
+  void
+  SetUp() override
+  {
+  }
+
+  void
+  TearDown() override
+  {
+  }
+
+  /*##########################################################################*
+   * Utility functions
+   *##########################################################################*/
+
+  /**
+   * @param len the length of a payload.
+   * @param seed a seed value for payload contents.
+   * @return a payload with a given length.
+   */
+  static auto
+  MakePayload(  //
+      const size_t len,
+      const size_t seed)  //
+      -> std::vector<std::byte>
+  {
+    std::vector<std::byte> payload(len);
+    for (size_t i = 0; i < len; ++i) {
+      payload[i] = static_cast<std::byte>(seed + i);
+    }
+    return payload;
+  }
+
+  /**
+   * @brief Write a given payload.
+   *
+   * @param key a target key.
+   * @param payload a target payload.
+   */
+  void
+  Write(  //
+      std::string key,
+      std::vector<std::byte> payload)
+  {
+    index_.Write(key.data(), key.size(), payload.data(), payload.size());
+  }
+
+  /**
+   * @param key a target key.
+   * @return the payload of a given key if exist.
+   */
+  auto
+  Read(                 //
+      std::string key)  //
+      -> std::optional<std::vector<std::byte>>
+  {
+    PayloadBuf buf{};
+    if (!index_.Read(key.data(), key.size(), &buf)) return std::nullopt;
+    return std::vector<std::byte>(&(buf.data[0]), &(buf.data[0]) + buf.len);
+  }
+
+  /**
+   * @brief Concatenate a current payload and a delta.
+   *
+   * @param old_pay a current payload.
+   * @param old_len the length of the current payload.
+   * @param delta a delta to be appended.
+   * @param delta_len the length of the delta.
+   * @param out_pay a buffer for a merged payload.
+   * @return the length of the merged payload.
+   */
+  static auto
+  AppendMerger(  //
+      const std::byte* old_pay,
+      const size_t old_len,
+      const std::byte* delta,
+      const size_t delta_len,
+      std::byte* out_pay)  //
+      -> size_t
+  {
+    std::memcpy(out_pay, old_pay, old_len);
+    std::memcpy(out_pay + old_len, delta, delta_len);
+    return old_len + delta_len;
+  }
+
+  /*##########################################################################*
+   * Internal member variables
+   *##########################################################################*/
+
+  /// @brief A target index.
+  Index index_{};
+};
+
+TEST_F(VarPayloadFixture, PayloadsWithBoundaryLengthsCanBeWritten)
+{
+  const std::vector<size_t> lengths = {0, 1, 8, 9, kMaxVarPaySize};
+  for (size_t i = 0; i < lengths.size(); ++i) {
+    Write(std::to_string(i), MakePayload(lengths[i], i));
+  }
+  for (size_t i = 0; i < lengths.size(); ++i) {
+    EXPECT_EQ(Read(std::to_string(i)), MakePayload(lengths[i], i)) << "length: " << lengths[i];
+  }
+}
+
+TEST_F(VarPayloadFixture, UpdatesChangingPayloadLengthsSucceed)
+{
+  const std::string key = "key";
+  for (const size_t len : std::vector<size_t>{1, kMaxVarPaySize, 0, 16, 3}) {
+    Write(key, MakePayload(len, len));
+    EXPECT_EQ(Read(key), MakePayload(len, len)) << "length: " << len;
+  }
+
+  auto key_copy = key;
+  auto payload = MakePayload(4, 0);
+  PayloadBuf old{};
+  EXPECT_TRUE(index_.Update(key_copy.data(), key.size(), payload.data(), payload.size(), &old));
+  EXPECT_EQ(old.len, 3);
+  EXPECT_TRUE(index_.Delete(key_copy.data(), key.size(), &old));
+  EXPECT_EQ(old.len, 4);
+  EXPECT_FALSE(Read(key));
+}
+
+TEST_F(VarPayloadFixture, PayloadsInHeadersAndScansReturnCorrectLengths)
+{
+  constexpr size_t kMaxLen = 20;
+  for (size_t len = kMaxLen; len > 0; --len) {
+    Write(std::string(len, 'a'), MakePayload(len, len));
+  }
+
+  size_t len = 1;
+  for (auto&& iter = index_.Scan(); iter; ++iter, ++len) {
+    EXPECT_EQ(iter.GetKeyLength(), len);
+    ASSERT_EQ(iter.GetPayloadLength(), len);
+    const auto& expected = MakePayload(len, len);
+    EXPECT_EQ(std::memcmp(iter.GetPayload(), expected.data(), len), 0);
+  }
+  EXPECT_EQ(len, kMaxLen + 1);
+}
+
+TEST_F(VarPayloadFixture, MergersCanChangePayloadLengths)
+{
+  std::string key = "key";
+  auto base = MakePayload(3, 0);
+  auto delta = MakePayload(5, 3);
+  index_.Write(key.data(), key.size(), base.data(), base.size());
+  index_.Write(key.data(), key.size(), delta.data(), delta.size(), &AppendMerger);
+  EXPECT_EQ(Read(key), MakePayload(8, 0));
+}
+
+TEST_F(VarPayloadFixture, InvalidPayloadLengthsThrowExceptions)
+{
+  std::string key = "key";
+  auto payload = MakePayload(kMaxVarPaySize + 1, 0);
+  EXPECT_THROW(index_.Write(key.data(), key.size(), payload.data(), payload.size()),
+               std::invalid_argument);
+  EXPECT_THROW(std::ignore = index_.Insert(key.data(), key.size(), payload.data(), payload.size()),
+               std::invalid_argument);
+
+  // fixed-length payloads must have just sizeof(Payload) bytes
+  Art<uint64_t, uint64_t> fix_index{};
+  const uint64_t fix_payload = 0;
+  EXPECT_THROW(fix_index.Write(0UL, sizeof(uint64_t), fix_payload, sizeof(uint32_t)),
+               std::invalid_argument);
+}
+
+}  // namespace art::test
+}  // namespace dbgroup::index

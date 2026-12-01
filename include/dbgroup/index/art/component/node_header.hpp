@@ -18,11 +18,15 @@
 #define ART_DBGROUP_INDEX_ART_COMPONENT_NODE_HEADER_HPP_
 
 // C++ standard libraries
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <optional>
+#include <new>
 #include <type_traits>
+
+// our libraries
+#include <dbgroup/index/utility.hpp>
 
 // local sources
 #include "dbgroup/index/art/component/common.hpp"
@@ -53,7 +57,8 @@ class NodeHeader
    *
    * If a payload class is inlinable (see `IsInlinable`), this class embeds a
    * payload into its word. Otherwise, this class allocates a memory block for a
-   * payload and retains its address.
+   * payload and retains its address. A block for a variable-length payload
+   * begins with the length of the payload.
    *
    * @note This class does not know whether its word is a node pointer or a
    * payload. Each node maintains flags for distinguishing them, and `Record`
@@ -91,20 +96,53 @@ class NodeHeader
     }
 
     /**
-     * @return the payload represented by this word.
+     * @return the address of the payload in this word or its block.
      */
     [[nodiscard]]
     auto
-    GetPayload() const  //
-        -> Payload
+    GetPayloadAddr() const  //
+        -> const void*
     {
-      Payload payload{};
       if constexpr (kIsInline) {
-        std::memcpy(&payload, &word_, sizeof(Payload));
+        return &word_;
       } else {
-        std::memcpy(&payload, reinterpret_cast<const void*>(word_), sizeof(Payload));
+        return GetBlock() + kBlockHeaderLen;
       }
-      return payload;
+    }
+
+    /**
+     * @return the length of the payload represented by this word.
+     */
+    [[nodiscard]]
+    auto
+    GetPayloadLength() const  //
+        -> size_t
+    {
+      if constexpr (kIsVarLen) {
+        uint64_t len{};
+        std::memcpy(&len, GetBlock(), kBlockHeaderLen);
+        return len;
+      } else {
+        return sizeof(Payload);
+      }
+    }
+
+    /**
+     * @brief Copy the payload represented by this word into a given buffer.
+     *
+     * @param out a destination address.
+     * @return the length of the copied payload.
+     */
+    auto
+    CopyPayload(          //
+        void* out) const  //
+        -> size_t
+    {
+      const auto len = GetPayloadLength();
+      if (len > 0) {
+        std::memcpy(out, GetPayloadAddr(), len);
+      }
+      return len;
     }
 
     /*########################################################################*
@@ -128,35 +166,52 @@ class NodeHeader
      *
      * If payloads cannot be inlined, this function allocates a memory block.
      *
-     * @param payload a payload to be stored.
+     * @param payload the address of a payload to be stored.
+     * @param pay_len the length of the payload.
      */
     void
     InitPayload(  //
-        const Payload& payload)
+        const void* payload,
+        const size_t pay_len)
     {
       if constexpr (kIsInline) {
         word_ = 0;
-        std::memcpy(&word_, &payload, sizeof(Payload));
+        std::memcpy(&word_, payload, sizeof(Payload));
       } else {
-        word_ = reinterpret_cast<uint64_t>(new Payload{payload});
+        auto* block = static_cast<std::byte*>(  //
+            ::operator new(kBlockHeaderLen + pay_len, kBlockAlign));
+        if constexpr (kIsVarLen) {
+          const uint64_t len = pay_len;
+          std::memcpy(block, &len, kBlockHeaderLen);
+        }
+        if (pay_len > 0) {
+          std::memcpy(block + kBlockHeaderLen, payload, pay_len);
+        }
+        word_ = reinterpret_cast<uint64_t>(block);
       }
     }
 
     /**
      * @brief Overwrite the payload in this word.
      *
-     * If payloads cannot be inlined, this function reuses an allocated block.
+     * Fixed-length payloads reuse an allocated block, and variable-length ones
+     * are reallocated because their lengths may change.
      *
-     * @param payload a payload to be stored.
+     * @param payload the address of a payload to be stored.
+     * @param pay_len the length of the payload.
      */
     void
     UpdatePayload(  //
-        const Payload& payload)
+        const void* payload,
+        const size_t pay_len)
     {
       if constexpr (kIsInline) {
-        std::memcpy(&word_, &payload, sizeof(Payload));
+        std::memcpy(&word_, payload, sizeof(Payload));
+      } else if constexpr (kIsVarLen) {
+        ReleasePayload();
+        InitPayload(payload, pay_len);
       } else {
-        std::memcpy(reinterpret_cast<void*>(word_), &payload, sizeof(Payload));
+        std::memcpy(GetBlock(), payload, sizeof(Payload));
       }
     }
 
@@ -168,7 +223,7 @@ class NodeHeader
     ReleasePayload()
     {
       if constexpr (!kIsInline) {
-        delete reinterpret_cast<Payload*>(word_);
+        ::operator delete(GetBlock(), kBlockAlign);
       }
       word_ = 0;
     }
@@ -190,6 +245,31 @@ class NodeHeader
 
     /// @brief A flag for indicating payloads are embedded into words.
     static constexpr bool kIsInline = IsInlinable<Payload>();
+
+    /// @brief A flag for indicating variable-length payloads.
+    static constexpr bool kIsVarLen = IsVarLenData<Payload>();
+
+    /// @brief The length of headers in payload blocks (i.e., payload lengths).
+    static constexpr size_t kBlockHeaderLen = kIsVarLen ? sizeof(uint64_t) : 0;
+
+    /// @brief The alignment of payload blocks.
+    static constexpr std::align_val_t kBlockAlign{
+        std::max(alignof(WOPtr<Payload>), alignof(uint64_t))};
+
+    /*########################################################################*
+     * Internal utilities
+     *########################################################################*/
+
+    /**
+     * @return the address of a payload block.
+     */
+    [[nodiscard]]
+    auto
+    GetBlock() const  //
+        -> std::byte*
+    {
+      return reinterpret_cast<std::byte*>(word_);
+    }
 
     /*########################################################################*
      * Internal member variables
@@ -229,6 +309,32 @@ class NodeHeader
         : container_{container}
         , has_payload_{has_payload}
     {
+    }
+
+    /*########################################################################*
+     * Public builders
+     *########################################################################*/
+
+    /**
+     * @brief Create a record with a new payload.
+     *
+     * Note that the created record owns the payload, so it must be moved into
+     * a node (see `RecordRef::Move`).
+     *
+     * @param payload the address of a payload to be stored.
+     * @param pay_len the length of the payload.
+     * @return a record with the payload.
+     */
+    static auto
+    FromPayload(  //
+        const void* payload,
+        const size_t pay_len)  //
+        -> Record
+    {
+      Record record{};
+      record.container_.InitPayload(payload, pay_len);
+      record.has_payload_ = true;
+      return record;
     }
 
     /*########################################################################*
@@ -283,16 +389,42 @@ class NodeHeader
     }
 
     /**
-     * @retval a payload if this record contains it.
-     * @retval std::nullopt otherwise.
+     * @return the address of the payload in this record.
+     * @note This record must contain a payload.
      */
     [[nodiscard]]
     auto
-    GetPayload() const  //
-        -> std::optional<Payload>
+    GetPayloadAddr() const  //
+        -> const void*
     {
-      if (!has_payload_) return std::nullopt;
-      return container_.GetPayload();
+      return container_.GetPayloadAddr();
+    }
+
+    /**
+     * @return the length of the payload in this record.
+     * @note This record must contain a payload.
+     */
+    [[nodiscard]]
+    auto
+    GetPayloadLength() const  //
+        -> size_t
+    {
+      return container_.GetPayloadLength();
+    }
+
+    /**
+     * @brief Copy the payload in this record into a given buffer.
+     *
+     * @param out a destination address.
+     * @return the length of the copied payload.
+     * @note This record must contain a payload.
+     */
+    auto
+    CopyPayload(          //
+        void* out) const  //
+        -> size_t
+    {
+      return container_.CopyPayload(out);
     }
 
     /**
@@ -436,15 +568,18 @@ class NodeHeader
     }
 
     /**
-     * @retval a payload if the record contains it.
-     * @retval std::nullopt otherwise.
+     * @brief Copy the payload in the record into a given buffer.
+     *
+     * @param out a destination address.
+     * @return the length of the copied payload.
+     * @note The record must contain a payload.
      */
-    [[nodiscard]]
     auto
-    GetPayload() const  //
-        -> std::optional<Payload>
+    CopyPayload(          //
+        void* out) const  //
+        -> size_t
     {
-      return Load().GetPayload();
+      return container_->CopyPayload(out);
     }
 
     /*########################################################################*
@@ -456,16 +591,18 @@ class NodeHeader
      *
      * Note that the record must not contain a node pointer.
      *
-     * @param payload a payload to be stored.
+     * @param payload the address of a payload to be stored.
+     * @param pay_len the length of the payload.
      */
     void
     SetPayload(  //
-        const Payload& payload)
+        const void* payload,
+        const size_t pay_len)
     {
       if (HasPayload()) {
-        container_->UpdatePayload(payload);
+        container_->UpdatePayload(payload, pay_len);
       } else {
-        container_->InitPayload(payload);
+        container_->InitPayload(payload, pay_len);
         *flag_ |= mask_;
       }
     }
@@ -509,9 +646,9 @@ class NodeHeader
     }
 
     /**
-     * @brief Store a payload, a node pointer, or a record into the record.
+     * @brief Store a node pointer or a record into the record.
      *
-     * @tparam T a class of values (Payload, NodeHeader *, or Record).
+     * @tparam T a class of values (NodeHeader * or Record).
      * @param value a value to be stored.
      */
     template <class T>
@@ -519,12 +656,11 @@ class NodeHeader
     Store(  //
         const T& value)
     {
+      static_assert(std::is_same_v<T, Record> || std::is_same_v<T, NodeHeader*>);
       if constexpr (std::is_same_v<T, Record>) {
         Move(value);
-      } else if constexpr (std::is_same_v<T, NodeHeader*>) {
-        SetChild(value);
       } else {
-        SetPayload(value);
+        SetChild(value);
       }
     }
 
@@ -778,15 +914,14 @@ class NodeHeader
   }
 
   /**
-   * @retval an embedded payload if exist.
-   * @retval std::nullopt otherwise.
+   * @return a reference to the embedded record in a header.
    */
   [[nodiscard]]
-  auto
-  GetPayload() const  //
-      -> std::optional<Payload>
+  constexpr auto
+  GetPayloadRef()  //
+      -> RecordRef
   {
-    return GetRecord().GetPayload();
+    return RecordRef{&payload_, &payload_flag_, 0};
   }
 
   /*##########################################################################*
@@ -827,18 +962,6 @@ class NodeHeader
   }
 
   /**
-   * @brief Set a given payload into this header.
-   *
-   * @param payload a payload to be embedded.
-   */
-  void
-  SetPayload(  //
-      const Payload& payload)
-  {
-    GetPayloadRef().SetPayload(payload);
-  }
-
-  /**
    * @brief Move the payload in the header of a given node into this header.
    *
    * Note that the payload is not copied, and the given header becomes empty.
@@ -853,56 +976,6 @@ class NodeHeader
     payload_flag_ = node->payload_flag_;
     node->payload_.Clear();
     node->payload_flag_ = 0;
-  }
-
-  /**
-   * @brief Set a given payload if this header does not have any values.
-   *
-   * @param payload a payload to be embedded.
-   * @retval kSuccess if the payload has been embedded.
-   * @retval kKeyExist otherwise.
-   */
-  auto
-  SetPayloadIfEmpty(           //
-      const Payload& payload)  //
-      -> ReturnCode
-  {
-    auto&& ref = GetPayloadRef();
-    if (ref.HasPayload()) return kKeyExist;
-    ref.SetPayload(payload);
-    return kSuccess;
-  }
-
-  /**
-   * @brief Set a given payload if this header has any values.
-   *
-   * @param payload a payload to be embedded.
-   * @retval kSuccess if the payload has been embedded.
-   * @retval kKeyNotExist otherwise.
-   */
-  auto
-  UpdatePayloadIfExist(        //
-      const Payload& payload)  //
-      -> ReturnCode
-  {
-    auto&& ref = GetPayloadRef();
-    if (!ref.HasPayload()) return kKeyNotExist;
-    ref.SetPayload(payload);
-    return kSuccess;
-  }
-
-  /**
-   * @retval kSuccess if the payload has been deleted.
-   * @retval kKeyNotExist otherwise.
-   */
-  auto
-  DeletePayloadIfExist()  //
-      -> ReturnCode
-  {
-    auto&& ref = GetPayloadRef();
-    if (!ref.HasPayload()) return kKeyNotExist;
-    ref.Clear();
-    return kSuccess;
   }
 
   /*##########################################################################*
@@ -1014,14 +1087,14 @@ class NodeHeader
    *
    * Note that this function does not check key's uniqueness.
    *
-   * @tparam T a target class (NodeHeader * or Payload).
+   * @tparam T a target class (NodeHeader * or Record).
    * @param key a partial key to be inserted.
-   * @param payload a payload to be inserted.
+   * @param payload a child node or a payload record to be inserted.
    */
   template <class T>
   void InsertRecord(  //
       uint8_t key,
-      T payload);
+      const T& payload);
 
   /**
    * @brief Update a child node with a given key.
@@ -1086,21 +1159,6 @@ class NodeHeader
   }
 
  private:
-  /*##########################################################################*
-   * Internal utilities
-   *##########################################################################*/
-
-  /**
-   * @return a reference to the embedded record in a header.
-   */
-  [[nodiscard]]
-  constexpr auto
-  GetPayloadRef()  //
-      -> RecordRef
-  {
-    return RecordRef{&payload_, &payload_flag_, 0};
-  }
-
   /*##########################################################################*
    * Internal member variables
    *##########################################################################*/

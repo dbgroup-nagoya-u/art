@@ -34,6 +34,9 @@ namespace dbgroup::index::art
 /// @brief The maximum size of variable-length keys.
 constexpr size_t kMaxVarKeySize = (ART_MAX_VARLEN_KEY_SIZE);
 
+/// @brief The maximum size of variable-length payloads.
+constexpr size_t kMaxVarPaySize = (ART_MAX_VARLEN_PAYLOAD_SIZE);
+
 /*############################################################################*
  * Global utilities
  *############################################################################*/

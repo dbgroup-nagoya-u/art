@@ -73,7 +73,7 @@ template <class T>
 void
 NodeHeader<Payload>::InsertRecord(  //
     const uint8_t key,
-    const T payload)
+    const T& payload)
 {
   Visit([&](auto* n) { n->InsertRecord(key, payload); });
 }

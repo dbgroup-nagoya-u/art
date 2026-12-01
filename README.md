@@ -30,6 +30,7 @@ sudo apt update && sudo apt install -y \
 
 - `ART_USE_SIMD_IF_POSSIBLE`: Use SSE2 instructions if possible (default `ON`).
 - `ART_MAX_VARLEN_KEY_SIZE`: The expected maximum size of a variable-length key (default `128`).
+- `ART_MAX_VARLEN_PAYLOAD_SIZE`: The expected maximum size of a variable-length payload (default `256`).
 
 #### Build Options for Unit Testing
 
@@ -79,6 +80,6 @@ We provide the same read/write APIs for the implemented indexes. See [here](http
 - `::dbgroup::index::art::Art` provides the standard APIs, which output payloads via `PayloadBuf`.
 - `::dbgroup::index::art::ArtFixLen` provides the APIs returning `std::optional`.
 
-Note that this implementation is not thread-safe. Pointer keys (e.g., `char *`) are treated as variable-length binary keys, and payloads must have fixed lengths. Payloads of at most eight bytes are embedded into nodes, and longer ones are allocated separately.
+Note that this implementation is not thread-safe. By default, only `std::byte *` keys and payloads are treated as variable-length data; specialize `::dbgroup::index::IsVarLenData` to treat other types (e.g., `char *`) as variable-length data. Fixed-length payloads of at most eight bytes are embedded into nodes, and the other payloads are allocated separately.
 
 [^1]: [V. Leis, A. Kemper, and T. Neumann, "The adaptive radix tree: ARTful indexing for main-memory databases," In Proc. ICDE, pp.38-49, 2013.](https://db.in.tum.de/~leis/papers/ART.pdf)

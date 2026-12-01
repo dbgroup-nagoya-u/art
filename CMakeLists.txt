@@ -33,6 +33,12 @@ if(NOT TARGET dbgroup::${PROJECT_NAME})
     "The expected maximum size of a variable-length key."
   )
 
+  set(
+    ART_MAX_VARLEN_PAYLOAD_SIZE
+    "256" CACHE STRING
+    "The expected maximum size of a variable-length payload."
+  )
+
   #----------------------------------------------------------------------------#
   # Configurations
   #----------------------------------------------------------------------------#
@@ -59,6 +65,7 @@ if(NOT TARGET dbgroup::${PROJECT_NAME})
   )
   target_compile_definitions(${PROJECT_NAME} INTERFACE
     ART_MAX_VARLEN_KEY_SIZE=${ART_MAX_VARLEN_KEY_SIZE}
+    ART_MAX_VARLEN_PAYLOAD_SIZE=${ART_MAX_VARLEN_PAYLOAD_SIZE}
     $<$<AND:$<BOOL:${ART_USE_SIMD_IF_POSSIBLE}>,$<BOOL:${ART_HAS_SSE2}>>:ART_USE_SSE2>
   )
   target_include_directories(${PROJECT_NAME} INTERFACE

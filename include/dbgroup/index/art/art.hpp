@@ -52,9 +52,10 @@ namespace dbgroup::index::art
  *
  * @tparam Key A class of stored keys.
  * @tparam Payload A class of stored payloads.
- * @note Pointer keys are treated as variable-length binary keys, and payloads
- * must have fixed lengths. Payloads of at most eight bytes are embedded into
- * nodes, and longer ones are allocated separately.
+ * @note By default, only `std::byte *` keys and payloads are treated as
+ * variable-length data (specialize `::dbgroup::index::IsVarLenData` for other
+ * types). Fixed-length payloads of at most eight bytes are embedded into nodes,
+ * and the other payloads are allocated separately.
  * @note The APIs of this class are not thread-safe.
  */
 template <class Key, class Payload>
@@ -68,6 +69,8 @@ class Art
   using NodeType = component::NodeType;
   using Node_t = component::NodeHeader<Payload>;
   using Record_t = typename Node_t::Record;
+  using RecordRef_t = typename Node_t::RecordRef;
+  using PayWOPtr = WOPtr<Payload>;
   using Node4_t = component::Node4<Payload>;
   using Node16_t = component::Node16<Payload>;
   using Node48_t = component::Node48<Payload>;
@@ -80,10 +83,16 @@ class Art
    *##########################################################################*/
 
   /// @brief A flag for indicating variable-length keys.
-  static constexpr bool kIsVarKey = std::is_pointer_v<Key>;
+  static constexpr bool kIsVarKey = IsVarLenData<Key>();
 
   /// @brief The maximum size of keys.
   static constexpr size_t kMaxKeySize = kIsVarKey ? kMaxVarKeySize : sizeof(Key);
+
+  /// @brief A flag for indicating variable-length payloads.
+  static constexpr bool kIsVarPay = IsVarLenData<Payload>();
+
+  /// @brief The maximum size of payloads.
+  static constexpr size_t kMaxPaySize = kIsVarPay ? kMaxVarPaySize : sizeof(Payload);
 
  public:
   /*##########################################################################*
@@ -97,7 +106,7 @@ class Art
   using PayloadType = Payload;
 
   /// @brief A buffer for receiving payloads from this index.
-  using PayloadBuf = ::dbgroup::index::PayloadBuf<Payload, sizeof(Payload)>;
+  using PayloadBuf = ::dbgroup::index::PayloadBuf<Payload, kMaxVarPaySize>;
 
   /**
    * @brief A class for iterating through scan results.
@@ -205,7 +214,7 @@ class Art
     [[nodiscard]]
     auto
     operator*() const  //
-        -> std::pair<Key, Payload>
+        -> std::pair<Key, ReadOnly<Payload>>
     {
       return {GetKey(), GetPayload()};
     }
@@ -242,13 +251,21 @@ class Art
 
     /**
      * @return A payload indicated by the iterator.
+     * @note For variable-length payloads, this function returns the pointer to
+     * the payload in this tree, which is invalidated by modifying the record.
      */
     [[nodiscard]]
     auto
     GetPayload() const  //
-        -> Payload
+        -> ReadOnly<Payload>
     {
-      return record_.GetContainer().GetPayload();
+      if constexpr (kIsVarPay) {
+        return static_cast<ReadOnly<Payload>>(record_.GetPayloadAddr());
+      } else {
+        Payload payload{};
+        record_.CopyPayload(&payload);
+        return payload;
+      }
     }
 
     /**
@@ -266,11 +283,11 @@ class Art
      * @return The length of a payload indicated by the iterator.
      */
     [[nodiscard]]
-    constexpr auto
-    GetPayloadLength() const noexcept  //
+    auto
+    GetPayloadLength() const  //
         -> size_t
     {
-      return sizeof(Payload);
+      return record_.GetPayloadLength();
     }
 
    private:
@@ -566,12 +583,12 @@ class Art
       // search a payload in a current node
       auto record = node->SearchRecord(binary_key[offset]);
       if (!record) return false;
-      if (!record.HasChild()) return CopyPayload(record.GetPayload(), out);
+      if (!record.HasChild()) return CopyPayload(record, out);
       node = record.GetChild();  // check child's header
     }
 
     // a node may have a payload in its header
-    return CopyPayload(node->GetPayload(), out);
+    return CopyPayload(node->GetPayloadRef(), out);
   }
 
   /**
@@ -618,11 +635,12 @@ class Art
     VerifyKeyLength(key_len);
     VerifyPayloadLength(pay_len);
     const auto* binary_key = ConvertToBinaryData(key);
+    const void* src = GetSrcAddr(payload);
     auto&& stack = SearchTargetNode(binary_key, key_len);
     auto [node, offset] = stack.back();
     if (offset < key_len - 1 || offset < node->GetLevel()) {
       // prefix matching failed
-      InsertNewNodes(stack, binary_key, key_len, payload);
+      InsertNewNodes(stack, binary_key, key_len, Record_t::FromPayload(src, pay_len));
       return;
     }
 
@@ -636,30 +654,23 @@ class Art
           // the node is full, so swap to a new node with more capacity
           node = ExpandNode(stack, binary_key);
         }
-        node->InsertRecord(partial_key, payload);
+        node->InsertRecord(partial_key, Record_t::FromPayload(src, pay_len));
         return;
       }
 
       // there is a duplicate key, so check it is a child node
       if (!record.HasChild()) {
-        if (const auto& cur = record.GetPayload(); cur) {
-          record.SetPayload(MergePayload(*cur, payload, merger));
-        } else {
-          // a record has been deleted, so reuse it
-          node->AddDeletedCount(-1);
-          record.SetPayload(payload);
+        if (!record.HasPayload()) {
+          node->AddDeletedCount(-1);  // a record has been deleted, so reuse it
         }
+        StorePayload(record, src, pay_len, merger);
         return;
       }
       node = record.GetChild();  // check child's header
     }
 
     // a node may have a payload in its header
-    if (const auto& cur = node->GetPayload(); cur) {
-      node->SetPayload(MergePayload(*cur, payload, merger));
-    } else {
-      node->SetPayload(payload);
-    }
+    StorePayload(node->GetPayloadRef(), src, pay_len, merger);
   }
 
   /**
@@ -687,11 +698,12 @@ class Art
     VerifyKeyLength(key_len);
     VerifyPayloadLength(pay_len);
     const auto* binary_key = ConvertToBinaryData(key);
+    const void* src = GetSrcAddr(payload);
     auto&& stack = SearchTargetNode(binary_key, key_len);
     auto [node, offset] = stack.back();
     if (offset < key_len - 1 || offset < node->GetLevel()) {
       // prefix matching failed
-      InsertNewNodes(stack, binary_key, key_len, payload);
+      InsertNewNodes(stack, binary_key, key_len, Record_t::FromPayload(src, pay_len));
       return true;
     }
 
@@ -705,24 +717,25 @@ class Art
           // the node is full, so swap to a new node with more capacity
           node = ExpandNode(stack, binary_key);
         }
-        node->InsertRecord(partial_key, payload);
+        node->InsertRecord(partial_key, Record_t::FromPayload(src, pay_len));
         return true;
       }
 
       // there is a duplicate key, so check uniqueness
-      if (CopyPayload(record.GetPayload(), old)) return false;
+      if (CopyPayload(record, old)) return false;
       if (!record.HasChild()) {
         // a record has been deleted, so reuse it
         node->AddDeletedCount(-1);
-        record.SetPayload(payload);
+        record.SetPayload(src, pay_len);
         return true;
       }
       node = record.GetChild();  // check child's header
     }
 
     // a node may have a payload in its header
-    if (CopyPayload(node->GetPayload(), old)) return false;
-    node->SetPayload(payload);
+    auto&& header = node->GetPayloadRef();
+    if (CopyPayload(header, old)) return false;
+    header.SetPayload(src, pay_len);
     return true;
   }
 
@@ -768,20 +781,17 @@ class Art
 
       // there is a duplicate key, so check it is a child node
       if (!record.HasChild()) {
-        const auto& cur = record.GetPayload();
-        if (!cur) return false;
-        CopyPayload(cur, old);
-        record.SetPayload(MergePayload(*cur, payload, merger));
+        if (!CopyPayload(record, old)) return false;
+        StorePayload(record, GetSrcAddr(payload), pay_len, merger);
         return true;
       }
       node = record.GetChild();  // check child's header
     }
 
     // a node may have a payload in its header
-    const auto& cur = node->GetPayload();
-    if (!cur) return false;
-    CopyPayload(cur, old);
-    node->SetPayload(MergePayload(*cur, payload, merger));
+    auto&& header = node->GetPayloadRef();
+    if (!CopyPayload(header, old)) return false;
+    StorePayload(header, GetSrcAddr(payload), pay_len, merger);
     return true;
   }
 
@@ -816,7 +826,7 @@ class Art
       if (!record) return false;  // there is no the same key
 
       // there is a duplicate key, so check existence
-      if (CopyPayload(record.GetPayload(), old)) {
+      if (CopyPayload(record, old)) {
         // a payload has been embedded
         record.Clear();
         node->AddDeletedCount(1);
@@ -830,8 +840,9 @@ class Art
     }
 
     // a node may have a payload in its header
-    if (!CopyPayload(node->GetPayload(), old)) return false;
-    node->DeletePayloadIfExist();
+    auto&& header = node->GetPayloadRef();
+    if (!CopyPayload(header, old)) return false;
+    header.Clear();
     return true;
   }
 
@@ -867,16 +878,24 @@ class Art
   /**
    * @brief Check whether a given payload length is valid.
    *
+   * Variable-length payloads must have at most `kMaxVarPaySize` bytes, and
+   * fixed-length payloads must have just `sizeof(Payload)` bytes.
+   *
    * @param pay_len The length of a target payload.
-   * @throws std::invalid_argument if the payload length is not
-   * `sizeof(Payload)`.
+   * @throws std::invalid_argument if the payload length is invalid.
    */
   static void
   VerifyPayloadLength(  //
       const size_t pay_len)
   {
-    if (pay_len != sizeof(Payload)) [[unlikely]] {
-      throw std::invalid_argument{"The payload length must be equal to sizeof(Payload)."};
+    if constexpr (kIsVarPay) {
+      if (pay_len > kMaxVarPaySize) [[unlikely]] {
+        throw std::invalid_argument{"The payload length must be in [0, kMaxVarPaySize]."};
+      }
+    } else {
+      if (pay_len != sizeof(Payload)) [[unlikely]] {
+        throw std::invalid_argument{"The payload length must be equal to sizeof(Payload)."};
+      }
     }
   }
 
@@ -901,45 +920,58 @@ class Art
   }
 
   /**
-   * @brief Copy a given payload into a buffer if it exists.
+   * @brief Copy the payload in a given record into a buffer if it exists.
    *
-   * @param[in] payload A target payload if exist.
+   * @param[in] record A target record.
    * @param[out] out A buffer for storing the payload (ignored if nullptr).
    * @retval true if the payload exists.
    * @retval false otherwise.
    */
   static auto
   CopyPayload(  //
-      const std::optional<Payload>& payload,
+      const RecordRef_t& record,
       PayloadBuf* const out)  //
       -> bool
   {
-    if (!payload) return false;
+    if (!record.HasPayload()) return false;
     if (out) {
-      std::memcpy(out->data, &(*payload), sizeof(Payload));
-      out->len = sizeof(Payload);
+      out->len = record.CopyPayload(&(out->data[0]));
     }
     return true;
   }
 
   /**
-   * @param cur The current payload.
-   * @param payload A given payload.
+   * @brief Store a given payload into a record.
+   *
+   * If `merger` is given and the record has a payload, this function stores a
+   * merged payload instead.
+   *
+   * @param record A target record.
+   * @param payload The address of a given payload.
+   * @param pay_len The length of the given payload.
    * @param merger A function for merging payloads.
-   * @return A merged payload if `merger` is given, `payload` otherwise.
    */
-  static auto
-  MergePayload(  //
-      const Payload& cur,
-      const Payload& payload,
-      Merger<Payload, Payload> merger)  //
-      -> Payload
+  static void
+  StorePayload(  //
+      RecordRef_t record,
+      const void* payload,
+      const size_t pay_len,
+      Merger<Payload, Payload> merger)
   {
-    if (!merger) return payload;
+    if (!merger || !record.HasPayload()) {
+      record.SetPayload(payload, pay_len);
+      return;
+    }
 
-    Payload merged{};
-    merger(&cur, sizeof(Payload), &payload, sizeof(Payload), &merged);
-    return merged;
+    // copy the current payload to pass an aligned object to the merger
+    alignas(PayWOPtr) std::byte cur[kMaxPaySize];
+    alignas(PayWOPtr) std::byte merged[kMaxPaySize];
+    const auto cur_len = record.CopyPayload(&(cur[0]));
+    const auto merged_len = merger(reinterpret_cast<const PayWOPtr*>(&(cur[0])), cur_len,
+                                   static_cast<const PayWOPtr*>(payload), pay_len,
+                                   reinterpret_cast<PayWOPtr*>(&(merged[0])));
+    assert(merged_len <= kMaxPaySize);
+    record.SetPayload(&(merged[0]), merged_len);
   }
 
   /*##########################################################################*
@@ -965,7 +997,7 @@ class Art
       }
     });
 
-    node->DeletePayloadIfExist();
+    node->GetPayloadRef().Clear();
     Node_t::Delete(node);
   }
 
@@ -1052,14 +1084,14 @@ class Art
    * @param stack a stack of traversed nodes.
    * @param key a binary key.
    * @param key_len the length of a key.
-   * @param payload a payload to be inserted.
+   * @param payload a payload record to be inserted (moved into a new node).
    */
   void
   InsertNewNodes(  //
       Stack_t& stack,
       const uint8_t* key,
       const size_t key_len,
-      const Payload payload)
+      const Record_t& payload)
   {
     auto [node, offset] = stack.back();
     if (!node) {
@@ -1072,10 +1104,11 @@ class Art
 
       // check an existing record before insertion
       if (auto record = node->SearchRecord(partial_key); record) {
-        if (const auto& cur = record.GetPayload(); cur) {
+        if (record.HasPayload()) {
           // the existing key is a prefix of the new key, so move its payload
           // into the header of the new child
-          new_node->SetPayload(*cur);
+          new_node->GetPayloadRef().Move(record.Load());
+          record.Move(Record_t{});
         } else {
           // there is a deleted record, so reuse it
           node->AddDeletedCount(-1);
@@ -1113,7 +1146,7 @@ class Art
       new_inner->InsertRecord(partial_key, new_node);
     } else if (partial_key == node_key) {
       // the key ends at the original node, so embed the payload in its header
-      node->SetPayload(payload);
+      node->GetPayloadRef().Move(payload);
     } else {
       new_inner->InsertRecord(partial_key, payload);
     }
@@ -1178,8 +1211,8 @@ class Art
       "A key type must be trivially copyable (i.e., copyable with std::memcpy).");
 
   static_assert(  //
-      !IsVarLenData<Payload>() && std::is_trivially_copyable_v<Payload>,
-      "A payload type must have a fixed length and be trivially copyable.");
+      IsTriviallyCopyable<Payload>(),
+      "A payload type must be trivially copyable (i.e., copyable with std::memcpy).");
 
   static_assert(  //
       kMaxKeySize < (1UL << component::kLevelBitNum),

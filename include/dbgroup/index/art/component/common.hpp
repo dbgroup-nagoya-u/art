@@ -27,16 +27,6 @@ namespace dbgroup::index::art::component
  * Global enum and constants
  *############################################################################*/
 
-/**
- * @brief Return codes for internal operations.
- *
- */
-enum ReturnCode {
-  kSuccess = 0,
-  kKeyNotExist = -2,
-  kKeyExist,
-};
-
 /// @brief The number of bits for representing node levels.
 constexpr size_t kLevelBitNum = 12;
 

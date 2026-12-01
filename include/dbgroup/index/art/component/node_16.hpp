@@ -349,13 +349,13 @@ class Node16 : public NodeHeader<Payload>
    * Note that this function does not check key's uniqueness.
    *
    * @param key a partial key to be inserted.
-   * @param payload a payload to be inserted.
+   * @param payload a child node or a payload record to be inserted.
    */
   template <class T>
   void
   InsertRecord(  //
       const uint8_t key,
-      const T payload)
+      const T& payload)
   {
     assert(HasCapacity());
 

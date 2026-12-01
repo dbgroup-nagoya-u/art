@@ -319,7 +319,7 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload>
    * @param key the original key.
    * @param key_len the length of the original key.
    * @param offset an offset to a key prefix.
-   * @param payload a payload to be embedded.
+   * @param payload a payload record to be embedded (moved into a new node).
    * @return the top of nodes to be created.
    */
   static auto
@@ -327,7 +327,7 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload>
       const uint8_t* key,
       const size_t key_len,
       size_t offset,
-      const Payload payload)  //
+      const Record_t& payload)  //
       -> Node*
   {
     // create the top node to be returned
@@ -405,13 +405,13 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload>
    * Note that this function does not check key's uniqueness.
    *
    * @param key a partial key to be inserted.
-   * @param payload a payload to be inserted.
+   * @param payload a child node or a payload record to be inserted.
    */
   template <class T>
   void
   InsertRecord(  //
       const uint8_t key,
-      const T payload)
+      const T& payload)
   {
     assert(HasCapacity());
 
