@@ -101,11 +101,7 @@ class Node48 : public NodeHeader<Payload>
         : node_{node}
         , pos_{static_cast<int64_t>(pos)}
     {
-      for (auto idx = node_->indexes_[pos_];
-           pos_ < static_cast<int64_t>(k256) && (idx < 0 || node_->containers_[idx].IsEmpty());
-           idx = node_->indexes_[++pos_]) {
-        // forward until the next not empty key
-      }
+      SkipEmptyRecords();
     }
 
     /**
@@ -122,11 +118,7 @@ class Node48 : public NodeHeader<Payload>
         : node_{node}
         , pos_{partial_key + (closed ? 0 : 1)}
     {
-      for (auto idx = node_->indexes_[pos_];
-           pos_ < static_cast<int64_t>(k256) && (idx < 0 || node_->containers_[idx].IsEmpty());
-           idx = node_->indexes_[++pos_]) {
-        // forward until the next not empty key
-      }
+      SkipEmptyRecords();
     }
 
     Iterator(const Iterator&) = default;
@@ -164,11 +156,8 @@ class Node48 : public NodeHeader<Payload>
     operator++()  //
         -> Iterator&
     {
-      for (auto idx = node_->indexes_[++pos_];
-           pos_ < static_cast<int64_t>(k256) && (idx < 0 || node_->containers_[idx].IsEmpty());
-           ++pos_, idx = node_->indexes_[pos_]) {
-        // forward until the next not empty key
-      }
+      ++pos_;
+      SkipEmptyRecords();
       return *this;
     }
 
@@ -212,6 +201,25 @@ class Node48 : public NodeHeader<Payload>
     }
 
    private:
+    /*########################################################################*
+     * Internal utilities
+     *########################################################################*/
+
+    /**
+     * @brief Forward this iterator until the next not empty record.
+     *
+     * Note that this function checks the end position before reading the index
+     * array to avoid out-of-bounds accesses.
+     */
+    constexpr void
+    SkipEmptyRecords()
+    {
+      for (; pos_ < static_cast<int64_t>(k256); ++pos_) {
+        const auto idx = node_->indexes_[pos_];
+        if (idx >= 0 && !node_->containers_[idx].IsEmpty()) break;
+      }
+    }
+
     /*########################################################################*
      * Internal member variables
      *########################################################################*/
