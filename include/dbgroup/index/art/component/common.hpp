@@ -78,10 +78,10 @@ constexpr size_t kFlagNumPerByte = 8;
  */
 struct CompressedKey {
   /// @brief The length of this prefix.
-  uint8_t length{0};
+  uint8_t length;
 
   /// @brief An actual prefix data.
-  uint8_t key[kMaxPrefixLen]{};
+  uint8_t key[kMaxPrefixLen];
 };
 
 /*############################################################################*

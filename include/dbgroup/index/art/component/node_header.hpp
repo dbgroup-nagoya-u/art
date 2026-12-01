@@ -83,17 +83,13 @@ class NodeHeader
    *##########################################################################*/
 
   /**
-   * @brief Create an empty Node4 header.
+   * @brief Create a header without initialization.
    *
+   * Note that this constructor is trivial to make nodes implicit-lifetime
+   * types (i.e., nodes can be copied into snapshots with `std::memcpy`). A
+   * value-initialized header (e.g., `Node4{}`) represents an empty Node4.
    */
-  constexpr NodeHeader()
-      : node_type_{kNode4}
-      , is_removed_{0}
-      , record_count_{0}
-      , deleted_count_{0}
-      , level_{0}
-  {
-  }
+  NodeHeader() = default;
 
   /**
    * @brief Create an expanded node header.
@@ -131,6 +127,9 @@ class NodeHeader
       , record_count_{0}
       , deleted_count_{0}
       , level_{static_cast<uint32_t>(offset) + static_cast<uint32_t>(match_len)}
+      , payload_flag_{0}
+      , prefix_{}
+      , payload_{}
   {
     // set a key prefix
     prefix_.length = match_len;
@@ -748,7 +747,7 @@ class NodeHeader
 
     /// @brief An inlined payload, the address of a payload block, or a node
     /// pointer.
-    uint64_t word_{};
+    uint64_t word_;
   };
 
   class Record
@@ -1228,15 +1227,15 @@ class NodeHeader
   uint32_t level_ : kLevelBitNum;
 
   /// @brief A flag for indicating the header has a payload.
-  uint8_t payload_flag_{0};
+  uint8_t payload_flag_;
 
   uint64_t : 0;  // align the following members (a lock word will be another word).
 
   /// @brief A compressed key.
-  CompressedKey prefix_{};
+  CompressedKey prefix_;
 
   /// @brief An embedded payload.
-  Container payload_{};
+  Container payload_;
 };
 
 }  // namespace dbgroup::index::art::component

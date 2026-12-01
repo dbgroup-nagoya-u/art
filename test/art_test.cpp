@@ -962,6 +962,23 @@ TEST_F(VarPayloadFixture, PayloadsInHeadersAndScansReturnCorrectLengths)
   EXPECT_EQ(len, kMaxLen + 1);
 }
 
+TEST_F(VarPayloadFixture, IteratorsRetainCopiedPayloads)
+{
+  constexpr size_t kOldLen = 4;
+  constexpr size_t kNewLen = 16;
+  const std::string key = "key";
+  Write(key, MakePayload(kOldLen, 0));
+
+  auto&& iter = index_.Scan();
+  ASSERT_TRUE(iter);
+
+  // the payload block is reallocated, but the iterator retains its copy
+  Write(key, MakePayload(kNewLen, 1));
+  const auto& expected = MakePayload(kOldLen, 0);
+  ASSERT_EQ(iter.GetPayloadLength(), kOldLen);
+  EXPECT_EQ(std::memcmp(iter.GetPayload(), expected.data(), kOldLen), 0);
+}
+
 TEST_F(VarPayloadFixture, MergersCanChangePayloadLengths)
 {
   std::string key = "key";

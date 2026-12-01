@@ -87,6 +87,14 @@ class Node16 : public NodeHeader<Payload>
    *##########################################################################*/
 
   /**
+   * @brief Create a node without initialization.
+   *
+   * Note that this constructor is trivial to make nodes implicit-lifetime types
+   * (i.e., nodes can be copied into snapshots with `std::memcpy`).
+   */
+  Node16() = default;
+
+  /**
    * @brief Create an expanded/shrunk node with a capacity of 16.
    *
    * @tparam Orig A class of original nodes (i.e., Node4 or Node48).
@@ -96,6 +104,9 @@ class Node16 : public NodeHeader<Payload>
   explicit constexpr Node16(  //
       const Orig* orig_node)
       : Node{kNode16, orig_node}
+      , keys_{}
+      , payload_flags_{}
+      , containers_{}
   {
     for (auto [key, payload] : *orig_node) {
       InsertRecord(key, payload);
@@ -520,13 +531,13 @@ class Node16 : public NodeHeader<Payload>
    *##########################################################################*/
 
   /// @brief A key region.
-  uint8_t keys_[k16]{};
+  uint8_t keys_[k16];
 
   /// @brief A bitmap for indicating each container has a payload.
-  uint8_t payload_flags_[GetFlagBytes(k16)]{};
+  uint8_t payload_flags_[GetFlagBytes(k16)];
 
   /// @brief A container region.
-  Container containers_[k16]{};
+  Container containers_[k16];
 };
 
 }  // namespace dbgroup::index::art::component

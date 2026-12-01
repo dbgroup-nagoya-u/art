@@ -80,8 +80,12 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload>
    *##########################################################################*/
 
   /**
-   * @brief Create a new node with a capacity of 4.
+   * @brief Create a node without initialization.
    *
+   * A value-initialized node (i.e., `Node4{}`) represents an empty node.
+   *
+   * Note that this constructor is trivial to make nodes implicit-lifetime types
+   * (i.e., nodes can be copied into snapshots with `std::memcpy`).
    */
   Node4() = default;
 
@@ -97,6 +101,9 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload>
       const size_t offset,
       const size_t match_len)
       : Node{key, offset, match_len}
+      , keys_{}
+      , payload_flags_{}
+      , containers_{}
   {
   }
 
@@ -110,6 +117,9 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload>
   explicit constexpr Node4(  //
       const Orig* orig_node)
       : Node{kNode4, orig_node}
+      , keys_{}
+      , payload_flags_{}
+      , containers_{}
   {
     for (auto [key, payload] : *orig_node) {
       InsertRecord(key, payload);
@@ -549,13 +559,13 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload>
    *##########################################################################*/
 
   /// @brief A key region.
-  uint8_t keys_[4]{};
+  uint8_t keys_[k4];
 
   /// @brief A bitmap for indicating each container has a payload.
-  uint8_t payload_flags_[GetFlagBytes(k4)]{};
+  uint8_t payload_flags_[GetFlagBytes(k4)];
 
   /// @brief A container region.
-  Container containers_[4]{};
+  Container containers_[k4];
 };
 
 }  // namespace dbgroup::index::art::component

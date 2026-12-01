@@ -77,6 +77,7 @@ class Art
   using Node48 = component::Node48<Payload>;
   using Node256 = component::Node256<Payload>;
   using NodeIter = component::NodeIterator<Payload>;
+  using NodeSnapshot = component::NodeSnapshot<Payload>;
   using Stack = std::vector<std::pair<Node*, size_t>>;
 
  public:
@@ -549,10 +550,22 @@ class Art
   class Iterator
   {
     /*########################################################################*
-     * Type aliases
+     * Internal types
      *########################################################################*/
 
-    using IterStack = std::vector<NodeIter>;
+    /**
+     * @brief A pair of a node snapshot and an iterator over it.
+     *
+     */
+    struct Level {
+      /// @brief A snapshot of a node.
+      NodeSnapshot snapshot;
+
+      /// @brief An iterator over the snapshot.
+      NodeIter iter;
+    };
+
+    using IterStack = std::vector<Level>;
 
    public:
     /*########################################################################*
@@ -593,8 +606,9 @@ class Art
         SearchTargetNode(root, static_cast<int64_t>(key_len), closed);
       } else {
         // if the begin key is null, the iterator begins from a root node
-        stack_.emplace_back(root);
-        record_ = root->GetRecord();
+        auto&& level = MakeLevel(root);
+        record_ = level.iter.GetNode()->GetRecord();
+        stack_.emplace_back(std::move(level));
         offset_ = -1;
       }
 
@@ -611,6 +625,7 @@ class Art
           ++(*this);
         }
       }
+      FetchPayload();
     }
 
     Iterator(Iterator&&) noexcept = default;
@@ -663,6 +678,7 @@ class Art
       do {
         Forward();
       } while (!stack_.empty() && !record_.HasPayload());
+      FetchPayload();
     }
 
     /*########################################################################*
@@ -690,7 +706,8 @@ class Art
     /**
      * @return A payload indicated by the iterator.
      * @note For variable-length payloads, this function returns the pointer to
-     * the payload in this tree, which is invalidated by modifying the record.
+     * an internal buffer, which is invalidated by forwarding or destructing
+     * this iterator.
      */
     [[nodiscard]]
     auto
@@ -698,10 +715,10 @@ class Art
         -> ReadOnly<Payload>
     {
       if constexpr (kIsVarPay) {
-        return static_cast<ReadOnly<Payload>>(record_.GetPayloadAddr());
+        return reinterpret_cast<ReadOnly<Payload>>(&(payload_[0]));
       } else {
         Payload payload{};
-        record_.CopyPayload(&payload);
+        std::memcpy(&payload, &(payload_[0]), sizeof(Payload));
         return payload;
       }
     }
@@ -721,11 +738,11 @@ class Art
      * @return The length of a payload indicated by the iterator.
      */
     [[nodiscard]]
-    auto
+    constexpr auto
     GetPayloadLength() const noexcept  //
         -> size_t
     {
-      return record_.GetPayloadLength();
+      return pay_len_;
     }
 
    private:
@@ -735,6 +752,9 @@ class Art
 
     /// @brief The maximum size of keys.
     static constexpr size_t kMaxKeySize = component::MaxKeySize<Key>();
+
+    /// @brief The maximum size of payloads.
+    static constexpr size_t kMaxPaySize = component::MaxPaySize<Payload>();
 
     /*########################################################################*
      * Internal utilities for forwarding
@@ -750,20 +770,21 @@ class Art
     {
       if (record_.HasChild()) {
         // go down to the next level
-        auto* child = record_.GetChild();
-        record_ = child->GetRecord();
+        auto&& level = MakeLevel(record_.GetChild());
+        record_ = level.iter.GetNode()->GetRecord();
         if (CompareWithEndKey(offset_) < 0) {
           // keep parent nodes for backtracking
-          stack_.emplace_back(child);
+          stack_.emplace_back(std::move(level));
         } else {
           // this path is on the rightmost of a scan range, so just go down
-          stack_.front() = NodeIter{child};
+          pool_.emplace_back(std::move(stack_.front().snapshot));
+          stack_.front() = std::move(level);
         }
         // stop at the header position because it may include a payload
         return;
       }
 
-      auto* iter = &stack_.back();
+      auto* iter = &(stack_.back().iter);
       if (iter->IsEmpty()) {
         // if a current position is the header of the rightmost nodes, check a prefix
         auto* node = iter->GetNode();
@@ -786,9 +807,10 @@ class Art
       ++(*iter);
       while (iter->IsEnd()) {
         // backtrack to the upper level
+        pool_.emplace_back(std::move(stack_.back().snapshot));
         stack_.pop_back();
         if (stack_.empty()) return;  // scanning has finished
-        iter = &stack_.back();
+        iter = &(stack_.back().iter);
         offset_ = iter->GetNode()->GetLevel();
         ++(*iter);
       }
@@ -817,14 +839,54 @@ class Art
       std::tie(key_[offset_], record_) = *iter;
     }
 
+    /**
+     * @brief Copy the payload of a current record into this iterator.
+     *
+     */
+    void
+    FetchPayload()
+    {
+      if (stack_.empty()) return;
+      pay_len_ = record_.CopyPayload(&(payload_[0]));
+    }
+
+    /*########################################################################*
+     * Internal utilities for snapshots
+     *########################################################################*/
+
+    /**
+     * @brief Create a level with the snapshot of a given node.
+     *
+     * Note that this function reuses the buffers of released levels.
+     *
+     * @param node A source node.
+     * @return A level whose iterator indicates the header of the snapshot.
+     */
+    auto
+    MakeLevel(       //
+        Node* node)  //
+        -> Level
+    {
+      NodeSnapshot snapshot{};
+      if (!pool_.empty()) {
+        snapshot = std::move(pool_.back());
+        pool_.pop_back();
+      }
+      auto* copy = snapshot.Copy(node);
+      return Level{std::move(snapshot), NodeIter{copy}};
+    }
+
     /*########################################################################*
      * Internal utilities
      *########################################################################*/
 
     /**
+     * @param offset The offset of a current partial key.
      * @retval A negative value if the iterator does not reach the end key.
      * @retval A positive value if the iterator has exceeded the end key.
      * @retval zero if the iterator partially/completely matches the end key.
+     * @note This function assumes that the preceding partial keys match the
+     * end key.
      */
     [[nodiscard]]
     auto
@@ -833,6 +895,7 @@ class Art
         -> int
     {
       if (!has_end_key_ || stack_.size() > 1) return -1;
+      if (offset >= static_cast<size_t>(end_key_len_)) return 1;  // longer than the end key
 
       const int cur_key = key_[offset];
       const int end_key = end_key_[offset];
@@ -861,26 +924,31 @@ class Art
       // check the leftmost path to find the begin position
       IterStack stack{};
       while (true) {
-        // check a compressed key
-        const auto p_cmp = node->PrefixCmp(key_, key_len);
+        // check a compressed key in the snapshot of a current node
+        auto&& level = MakeLevel(node);
+        auto* snapshot = level.iter.GetNode();
+        const auto p_cmp = snapshot->PrefixCmp(key_, key_len);
         if (p_cmp < 0) {
           // the prefix is smaller than the begin key
+          pool_.emplace_back(std::move(level.snapshot));
           record_ = Record{};  // ignore the current position in a parent node
           --offset_;
           break;
         }
 
         // the prefix is larger than or equal to the begin key
-        node->CopyPrefixTo(key_, offset_);
+        snapshot->CopyPrefixTo(key_, offset_);
         if (p_cmp > 0 || offset_ >= key_len) {
           // the prefix exceeds the begin key
-          GetRecordFrom(stack.emplace_back(node, 0));  // update key_ and record_
+          level.iter = NodeIter{snapshot, size_t{0}};
+          GetRecordFrom(stack.emplace_back(std::move(level)).iter);  // update key_ and record_
           break;
         }
 
         // the current node has the same prefix, so search a record region
         const auto partial_key = key_[offset_];
-        const auto& iter = stack.emplace_back(node, partial_key, kClosed);
+        level.iter = NodeIter{snapshot, partial_key, kClosed};
+        const auto& iter = stack.emplace_back(std::move(level)).iter;
         const auto is_end = iter.IsEnd();
         GetRecordFrom(iter);  // update key_ and record_
 
@@ -910,14 +978,14 @@ class Art
       // compare the current path with the end key and remove useless nodes
       if (has_end_key_) {
         size_t offset = 0;
-        for (auto&& iter : stack) {
+        for (auto&& level : stack) {
           if (!stack_.empty()) {
             // parents' prefix is smaller than the end key, so copy all the remaining nodes
-            stack_.emplace_back(std::move(iter));
+            stack_.emplace_back(std::move(level));
             continue;
           }
 
-          const auto* node = iter.GetNode();
+          const auto* node = level.iter.GetNode();
           offset += node->GetPrefixLength();
           const auto p_cmp = node->PrefixCmp(end_key_, end_key_len_);
           const auto r_cmp = CompareWithEndKey(offset++);
@@ -925,11 +993,11 @@ class Art
             // the prefix is larger than the end key
             break;
           }
-          if (p_cmp < 0 || r_cmp < 0 || &iter == &stack.back()) {
+          if (p_cmp < 0 || r_cmp < 0 || &level == &stack.back()) {
             // the prefix is smaller than the end key (or the current record matches the
             // closed end key in the bottom node), so the partial tree is to be scanned
             has_end_key_ = p_cmp == 0;
-            stack_.emplace_back(std::move(iter));
+            stack_.emplace_back(std::move(level));
             continue;
           }
           // the prefix is the same as the end key, so we can ignore a current node in scanning
@@ -944,29 +1012,38 @@ class Art
      * Internal member variables
      *########################################################################*/
 
-    /// @brief The stack of iterators for each level.
+    /// @brief The stack of node snapshots and their iterators for each level.
     IterStack stack_{};
+
+    /// @brief Released snapshots for reusing their buffers.
+    std::vector<NodeSnapshot> pool_{};
 
     /// @brief A copy of the record in a current position.
     Record record_{};
 
     /// @brief The offset value of a current position.
-    int64_t offset_{0};
+    int64_t offset_{};
 
     /// @brief The length of the end key if it exists.
-    int64_t end_key_len_{0};
+    int64_t end_key_len_{};
 
     /// @brief A flag for indicating this scanning has the end key.
-    bool has_end_key_{false};
+    bool has_end_key_{};
 
     /// @brief A flag for indicating the end position is closed-interval.
-    bool end_is_closed_{false};
+    bool end_is_closed_{};
 
     /// @brief The actual key data of a current position.
-    uint8_t key_[kMaxKeySize]{};
+    uint8_t key_[kMaxKeySize];
 
     /// @brief The actual key data of the end key.
-    uint8_t end_key_[kMaxKeySize]{};
+    uint8_t end_key_[kMaxKeySize];
+
+    /// @brief The payload of a current record.
+    alignas(PayWOPtr) std::byte payload_[kMaxPaySize];
+
+    /// @brief The length of the payload of a current record.
+    size_t pay_len_{};
   };
 
  private:

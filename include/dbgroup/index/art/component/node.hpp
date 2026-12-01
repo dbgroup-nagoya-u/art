@@ -21,9 +21,13 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <new>
 #include <type_traits>
 #include <utility>
+
+// our libraries
+#include <dbgroup/constants.hpp>
 
 // local sources
 #include "dbgroup/index/art/component/common.hpp"
@@ -359,6 +363,158 @@ class NodeIterator
 
   /// @brief A buffer for retaining the iterator of an actual node type.
   alignas(kBufAlign) std::byte buf_[kBufSize];
+};
+
+/*############################################################################*
+ * Snapshots of nodes
+ *############################################################################*/
+
+/**
+ * @brief A class for retaining a snapshot (i.e., a copy) of a node.
+ *
+ * This class owns an aligned buffer and reuses it as long as a copied node fits
+ * into the buffer.
+ *
+ * @tparam Payload A payload class to be retained.
+ */
+template <class Payload>
+class NodeSnapshot
+{
+  /*##########################################################################*
+   * Type aliases
+   *##########################################################################*/
+
+  using Node = NodeHeader<Payload>;
+
+ public:
+  /*##########################################################################*
+   * Public constructors and assignment operators
+   *##########################################################################*/
+
+  /**
+   * @brief Create an empty snapshot without any buffers.
+   *
+   */
+  constexpr NodeSnapshot() = default;
+
+  NodeSnapshot(  //
+      NodeSnapshot&& obj) noexcept
+      : buf_{std::exchange(obj.buf_, nullptr)}
+      , cap_{std::exchange(obj.cap_, 0)}
+  {
+  }
+
+  auto
+  operator=(  //
+      NodeSnapshot&& obj) noexcept -> NodeSnapshot&
+  {
+    if (this == &obj) return *this;
+
+    Release();
+    buf_ = std::exchange(obj.buf_, nullptr);
+    cap_ = std::exchange(obj.cap_, 0);
+    return *this;
+  }
+
+  // forbid copying
+  NodeSnapshot(const NodeSnapshot&) = delete;
+  auto operator=(const NodeSnapshot&) -> NodeSnapshot& = delete;
+
+  /*##########################################################################*
+   * Public destructors
+   *##########################################################################*/
+
+  ~NodeSnapshot() { Release(); }
+
+  /*##########################################################################*
+   * Public APIs
+   *##########################################################################*/
+
+  /**
+   * @brief Copy a given node into this snapshot.
+   *
+   * @param node A source node.
+   * @return The copied node in this snapshot.
+   * @note The previously copied node is invalidated.
+   */
+  auto
+  Copy(            //
+      Node* node)  //
+      -> Node*
+  {
+    return node->Visit([&](auto* n) -> Node* {
+      using Actual = std::remove_pointer_t<decltype(n)>;
+      Reserve(sizeof(Actual));
+      std::memcpy(buf_, static_cast<const void*>(n), sizeof(Actual));
+      return std::launder(reinterpret_cast<Actual*>(buf_));
+    });
+  }
+
+ private:
+  /*##########################################################################*
+   * Internal constants
+   *##########################################################################*/
+
+  /// @brief The alignment of buffers (i.e., the cache line size).
+  static constexpr std::align_val_t kBufAlign{kCacheLineSize};
+
+  /*##########################################################################*
+   * Internal utilities
+   *##########################################################################*/
+
+  /**
+   * @brief Prepare a buffer with a given size.
+   *
+   * @param size The required size of a buffer.
+   */
+  void
+  Reserve(  //
+      const size_t size)
+  {
+    if (size <= cap_) return;
+
+    Release();
+    buf_ = static_cast<std::byte*>(::operator new(size, kBufAlign));
+    cap_ = size;
+  }
+
+  /**
+   * @brief Release the buffer if it exists.
+   *
+   */
+  void
+  Release() noexcept
+  {
+    if (!buf_) return;
+
+    ::operator delete(buf_, kBufAlign);
+    buf_ = nullptr;
+    cap_ = 0;
+  }
+
+  /*##########################################################################*
+   * Static assertions
+   *##########################################################################*/
+
+  // nodes are implicitly created in snapshots by std::memcpy
+  static_assert(std::is_trivially_default_constructible_v<Node4<Payload>>
+                && std::is_trivially_destructible_v<Node4<Payload>>);
+  static_assert(std::is_trivially_default_constructible_v<Node16<Payload>>
+                && std::is_trivially_destructible_v<Node16<Payload>>);
+  static_assert(std::is_trivially_default_constructible_v<Node48<Payload>>
+                && std::is_trivially_destructible_v<Node48<Payload>>);
+  static_assert(std::is_trivially_default_constructible_v<Node256<Payload>>
+                && std::is_trivially_destructible_v<Node256<Payload>>);
+
+  /*##########################################################################*
+   * Internal member variables
+   *##########################################################################*/
+
+  /// @brief A buffer for retaining a copied node.
+  std::byte* buf_{};
+
+  /// @brief The capacity of the buffer.
+  size_t cap_{};
 };
 
 }  // namespace dbgroup::index::art::component
