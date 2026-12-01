@@ -18,7 +18,6 @@
 #define ART_DBGROUP_INDEX_ART_ART_HPP_
 
 // C++ standard libraries
-#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -36,6 +35,7 @@
 
 // local sources
 #include "dbgroup/index/art/component/common.hpp"
+#include "dbgroup/index/art/component/node.hpp"
 #include "dbgroup/index/art/component/node_16.hpp"
 #include "dbgroup/index/art/component/node_256.hpp"
 #include "dbgroup/index/art/component/node_4.hpp"
@@ -73,7 +73,6 @@ class Art
   using Node16_t = component::Node16<Payload>;
   using Node48_t = component::Node48<Payload>;
   using Node256_t = component::Node256<Payload>;
-  using Node_v = std::variant<Node4_t*, Node16_t*, Node48_t*, Node256_t*>;
   using Iter_v = std::variant<typename Node4_t::Iterator,
                               typename Node16_t::Iterator,
                               typename Node48_t::Iterator,
@@ -358,8 +357,7 @@ class Art
         const bool closed)  //
         -> Iter_v
     {
-      return std::visit([&](auto* n) { return Iter_v{n->GetIterator(partial_key, closed)}; },
-                        ConvertToNodeVariant(node));
+      return node->Visit([&](auto* n) { return Iter_v{n->GetIterator(partial_key, closed)}; });
     }
 
     /**
@@ -371,7 +369,7 @@ class Art
         Node_t* node)  //
         -> Iter_v
     {
-      return std::visit([](auto* n) { return Iter_v{n->begin()}; }, ConvertToNodeVariant(node));
+      return node->Visit([](auto* n) { return Iter_v{n->begin()}; });
     }
 
     /**
@@ -383,8 +381,7 @@ class Art
         Node_t* node)  //
         -> Iter_v
     {
-      return std::visit([](auto* n) { return Iter_v{n->GetEmptyIterator()}; },
-                        ConvertToNodeVariant(node));
+      return node->Visit([](auto* n) { return Iter_v{n->GetEmptyIterator()}; });
     }
 
     /**
@@ -647,7 +644,7 @@ class Art
 
     if (offset < key_len) {
       // search a payload in a current node
-      auto* container = SearchContainer(node, binary_key[offset]);
+      auto* container = node->SearchContainer(binary_key[offset]);
       if (!container) return false;
       if (!container->HasChild()) return CopyPayload(container->GetPayload(), out);
       node = container->GetChild();  // check child's header
@@ -712,14 +709,14 @@ class Art
     if (offset < key_len) {
       // a node may have a payload in its record region
       const auto partial_key = binary_key[offset];
-      auto* container = SearchContainer(node, partial_key);
+      auto* container = node->SearchContainer(partial_key);
       if (!container) {
         // there is no the same key, so insert a new record
         if (!node->HasCapacity()) {
           // the node is full, so swap to a new node with more capacity
           node = ExpandNode(stack, binary_key);
         }
-        InsertRecord(node, partial_key, payload);
+        node->InsertRecord(partial_key, payload);
         return;
       }
 
@@ -780,14 +777,14 @@ class Art
     if (offset < key_len) {
       // a node may have a payload in its record region
       const auto partial_key = binary_key[offset];
-      auto* container = SearchContainer(node, partial_key);
+      auto* container = node->SearchContainer(partial_key);
       if (!container) {
         // there is no the same key, so insert a new record
         if (!node->HasCapacity()) {
           // the node is full, so swap to a new node with more capacity
           node = ExpandNode(stack, binary_key);
         }
-        InsertRecord(node, partial_key, payload);
+        node->InsertRecord(partial_key, payload);
         return true;
       }
 
@@ -844,7 +841,7 @@ class Art
     if (offset < key_len) {
       // a node may have a payload in its record region
       const auto partial_key = binary_key[offset];
-      auto* container = SearchContainer(node, partial_key);
+      auto* container = node->SearchContainer(partial_key);
       if (!container) return false;  // there is no the same key
 
       // there is a duplicate key, so check it is a child node
@@ -892,7 +889,7 @@ class Art
     if (offset < key_len) {
       // a node may have a payload in its record region
       const auto partial_key = binary_key[offset];
-      auto* container = SearchContainer(node, partial_key);
+      auto* container = node->SearchContainer(partial_key);
       if (!container) return false;  // there is no the same key
 
       // there is a duplicate key, so check existence
@@ -1022,82 +1019,8 @@ class Art
   }
 
   /*##########################################################################*
-   * Internal wrapper functions for each node type
+   * Internal utilities for nodes
    *##########################################################################*/
-
-  static auto
-  ConvertToNodeVariant(  //
-      Node_t* node)      //
-      -> Node_v
-  {
-    switch (node->GetNodeType()) {
-      case NodeType::kNode4:
-        return Node_v{static_cast<Node4_t*>(node)};
-      case NodeType::kNode16:
-        return Node_v{static_cast<Node16_t*>(node)};
-      case NodeType::kNode48:
-        return Node_v{static_cast<Node48_t*>(node)};
-      case NodeType::kNode256:
-        return Node_v{static_cast<Node256_t*>(node)};
-      default:
-        assert(false);  // do nothing (codes do not reach here)
-        return Node_v{};
-    }
-  }
-
-  /**
-   * @brief Search a payload container by using a given key.
-   *
-   * @param node a node to be searched.
-   * @param partial_key a search key.
-   * @retval a container address if this node includes the given key.
-   * @retval nullptr otherwise.
-   */
-  static auto
-  SearchContainer(  //
-      Node_t* node,
-      const uint8_t partial_key)  //
-      -> Container*
-  {
-    return std::visit([&](auto* n) { return n->SearchContainer(partial_key); },
-                      ConvertToNodeVariant(node));
-  }
-
-  /**
-   * @brief Insert a given key and payload pair to a given node.
-   *
-   * Note that this function does not check key's uniqueness.
-   *
-   * @tparam T a target class (NodeHeader * or Payload).
-   * @param node a target node.
-   * @param key a partial key to be inserted.
-   * @param payload a payload to be inserted.
-   */
-  template <class T>
-  static void
-  InsertRecord(  //
-      Node_t* node,
-      const uint8_t key,
-      const T payload)
-  {
-    std::visit([&](auto* n) { n->InsertRecord(key, payload); }, ConvertToNodeVariant(node));
-  }
-
-  /**
-   * @brief Update a child node with a given key.
-   *
-   * @param node a target node.
-   * @param key a partial key to be updated.
-   * @param child a new child node.
-   */
-  static void
-  UpdateChild(  //
-      Node_t* node,
-      const uint8_t key,
-      Node_t* child)
-  {
-    std::visit([&](auto* n) { n->UpdateChild(key, child); }, ConvertToNodeVariant(node));
-  }
 
   /**
    * @brief Delete child nodes recursively.
@@ -1108,20 +1031,14 @@ class Art
   DeleteChildren(  //
       Node_t* node)
   {
-    try {
-      std::visit(
-          [](auto* n) {
-            for (auto&& iter = n->begin(); iter != n->end(); ++iter) {
-              auto [key, container] = *iter;
-              if (container.HasChild()) {              // NOLINT
-                DeleteChildren(container.GetChild());  // NOLINT
-              }
-            }
-          },
-          ConvertToNodeVariant(node));
-    } catch (std::bad_variant_access& e) {  // NOLINT(bugprone-empty-catch)
-      // ignore bad accesses (variants of node pointers never become valueless)
-    }
+    node->Visit([](auto* n) {
+      for (auto&& iter = n->begin(); iter != n->end(); ++iter) {
+        auto [key, container] = *iter;
+        if (container.HasChild()) {              // NOLINT
+          DeleteChildren(container.GetChild());  // NOLINT
+        }
+      }
+    });
 
     delete node;
   }
@@ -1141,7 +1058,7 @@ class Art
   {
     // create an expanded node
     auto* node = stack.back().first;
-    auto* new_node = std::visit([](auto* n) { return n->Expand(); }, ConvertToNodeVariant(node));
+    auto* new_node = node->Expand();
 
     // apply the changes to the tree
     stack.pop_back();
@@ -1151,7 +1068,7 @@ class Art
     } else {
       // update the parent node
       auto [parent, parent_offset] = stack.back();
-      UpdateChild(parent, key[parent_offset + parent->GetPrefixLength()], new_node);
+      parent->UpdateChild(key[parent_offset + parent->GetPrefixLength()], new_node);
     }
 
     delete node;
@@ -1171,7 +1088,7 @@ class Art
   {
     // create a shrinked node
     auto* node = stack.back().first;
-    auto* new_node = std::visit([](auto* n) { return n->Shrink(); }, ConvertToNodeVariant(node));
+    auto* new_node = node->Shrink();
 
     // apply the changes to the tree
     stack.pop_back();
@@ -1186,7 +1103,7 @@ class Art
       const auto parent_key = key[parent_offset + parent->GetPrefixLength()];
 
       // swap the old child for the new one
-      UpdateChild(parent, parent_key, new_node);
+      parent->UpdateChild(parent_key, new_node);
       if (!new_node) {
         // the child node is empty, so it has been removed from the tree
         parent->AddDeletedCount(1);
@@ -1229,15 +1146,15 @@ class Art
       if (!node->HasCapacity()) {
         // the node is full, so swap to a new node with more capacity
         node = ExpandNode(stack, key);
-        InsertRecord(node, partial_key, new_node);
+        node->InsertRecord(partial_key, new_node);
         return;
       }
 
       // the node has free space, so check a deleted record before insertion
-      auto* container = SearchContainer(node, partial_key);
+      auto* container = node->SearchContainer(partial_key);
       if (!container) {
         // there is no the same key, so insert a new record
-        InsertRecord(node, partial_key, new_node);
+        node->InsertRecord(partial_key, new_node);
         return;
       }
 
@@ -1270,7 +1187,7 @@ class Art
     stack.pop_back();
     auto [parent, parent_offset] = stack.back();
     const auto parent_key = key[parent_offset + parent->GetPrefixLength()];
-    UpdateChild(parent, parent_key, new_inner);
+    parent->UpdateChild(parent_key, new_inner);
   }
 
   /**
@@ -1303,7 +1220,7 @@ class Art
       }
 
       // go down to the next level
-      const auto* container = SearchContainer(node, key[offset]);
+      const auto* container = node->SearchContainer(key[offset]);
       if (!container || !container->HasChild()) {
         stack.emplace_back(nullptr, offset);  // set a dummy pointer with offset
         break;

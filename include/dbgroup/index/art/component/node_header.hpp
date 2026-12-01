@@ -423,6 +423,77 @@ class NodeHeader
     offset += prefix_.length;
   }
 
+  /*##########################################################################*
+   * Public utilities dispatched to each node type
+   *##########################################################################*/
+
+  // Note that the following functions are defined in "node.hpp" because they
+  // depend on all the node types.
+
+  /**
+   * @brief Call a given function with this node casted to its actual type.
+   *
+   * @tparam Func A class of functions that receive a pointer to each node type.
+   * @param func A function to be called.
+   * @return The return value of the given function.
+   */
+  template <class Func>
+  auto Visit(            //
+      const Func& func)  //
+      -> decltype(auto);
+
+  /**
+   * @brief Search records by using a given key.
+   *
+   * @param partial_key a search key.
+   * @retval a container address if this node includes the given key.
+   * @retval nullptr otherwise.
+   */
+  auto SearchContainer(     //
+      uint8_t partial_key)  //
+      -> Container*;
+
+  /**
+   * @brief Insert a given key and payload pair to this node.
+   *
+   * Note that this function does not check key's uniqueness.
+   *
+   * @tparam T a target class (NodeHeader * or Payload).
+   * @param key a partial key to be inserted.
+   * @param payload a payload to be inserted.
+   */
+  template <class T>
+  void InsertRecord(  //
+      uint8_t key,
+      T payload);
+
+  /**
+   * @brief Update a child node with a given key.
+   *
+   * @param key a partial key to be updated.
+   * @param child a new child node.
+   */
+  void UpdateChild(  //
+      uint8_t key,
+      NodeHeader* child);
+
+  /**
+   * @brief Expand this node to a larger capacity.
+   *
+   * @return an expanded node.
+   */
+  auto Expand()  //
+      -> NodeHeader*;
+
+  /**
+   * @brief Shrink this node to a smaller capacity.
+   *
+   * @retval a shrinked node.
+   * @retval nullptr if this node is Node4.
+   */
+  auto Shrink()  //
+      -> NodeHeader*;
+
  protected:
   /*##########################################################################*
    * Internal utilities for subclasses
