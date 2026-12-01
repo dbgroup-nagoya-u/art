@@ -54,9 +54,9 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload>
 
   using Node = NodeHeader<Payload>;
   using Container = typename Node::Container;
-  using Record_t = typename Node::Record;
-  using RecordRef_t = typename Node::RecordRef;
-  using Node16_t = Node16<Payload>;
+  using Record = typename Node::Record;
+  using RecordRef = typename Node::RecordRef;
+  using Larger = Node16<Payload>;
 
   // header members used in this class
   using Node::AddRecordCount;
@@ -186,7 +186,7 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload>
      */
     constexpr auto
     operator*() const  //
-        -> std::pair<uint8_t, Record_t>
+        -> std::pair<uint8_t, Record>
     {
       const auto [key, idx] = indexes_[pos_];
       return {key, node_->GetRecord(idx)};
@@ -284,12 +284,12 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload>
   /**
    * @brief Create a shrunk node with a capacity of 4.
    *
-   * @tparam Node16 A class of node with a capacity of 16.
+   * @tparam Orig A class of original nodes (i.e., Node16).
    * @param orig_node An original node with 4 records.
    */
-  template <class Node16>
+  template <class Orig>
   explicit constexpr Node4(  //
-      const Node16* orig_node)
+      const Orig* orig_node)
       : Node{kNode4, orig_node}
   {
     for (auto [key, payload] : *orig_node) {
@@ -327,7 +327,7 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload>
       const uint8_t* key,
       const size_t key_len,
       size_t offset,
-      const Record_t& payload)  //
+      const Record& payload)  //
       -> Node*
   {
     // create the top node to be returned
@@ -360,7 +360,7 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload>
   Expand()  //
       -> Node*
   {
-    return new Node16_t{this};
+    return new Larger{this};
   }
 
   /**
@@ -389,14 +389,14 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload>
   auto
   SearchRecord(                   //
       const uint8_t partial_key)  //
-      -> RecordRef_t
+      -> RecordRef
   {
     // perform sequential search
     const auto rec_count = GetRecordCount();
     for (size_t i = 0; i < rec_count; ++i) {
       if (keys_[i] == partial_key) return GetRecordRef(i);
     }
-    return RecordRef_t{};
+    return RecordRef{};
   }
 
   /**
@@ -505,9 +505,9 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload>
   auto
   GetRecord(                   //
       const size_t pos) const  //
-      -> Record_t
+      -> Record
   {
-    return Record_t{containers_[pos], HasPayloadAt(payload_flags_, pos)};
+    return Record{containers_[pos], HasPayloadAt(payload_flags_, pos)};
   }
 
   /**
@@ -518,9 +518,9 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload>
   auto
   GetRecordRef(          //
       const size_t pos)  //
-      -> RecordRef_t
+      -> RecordRef
   {
-    return RecordRef_t{&(containers_[pos]), payload_flags_, pos};
+    return RecordRef{&(containers_[pos]), payload_flags_, pos};
   }
 
   /*##########################################################################*

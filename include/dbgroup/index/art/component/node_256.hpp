@@ -48,9 +48,9 @@ class Node256 : public NodeHeader<Payload>
 
   using Node = NodeHeader<Payload>;
   using Container = typename Node::Container;
-  using Record_t = typename Node::Record;
-  using RecordRef_t = typename Node::RecordRef;
-  using Node48_t = Node48<Payload>;
+  using Record = typename Node::Record;
+  using RecordRef = typename Node::RecordRef;
+  using Smaller = Node48<Payload>;
 
   // header members used in this class
   using Node::AddRecordCount;
@@ -169,7 +169,7 @@ class Node256 : public NodeHeader<Payload>
      */
     constexpr auto
     operator*() const  //
-        -> std::pair<uint8_t, Record_t>
+        -> std::pair<uint8_t, Record>
     {
       return {pos_, node_->GetRecord(pos_)};
     }
@@ -222,15 +222,15 @@ class Node256 : public NodeHeader<Payload>
   /**
    * @brief Create an expanded node with a capacity of 256.
    *
-   * @tparam Node48 A class of node with a capacity of 48.
-   * @param node_48 An original node with 48 records.
+   * @tparam Orig A class of original nodes (i.e., Node48).
+   * @param orig_node An original node with 48 records.
    */
-  template <class Node48>
+  template <class Orig>
   explicit constexpr Node256(  //
-      const Node48* node_48)
-      : Node{kNode256, node_48}
+      const Orig* orig_node)
+      : Node{kNode256, orig_node}
   {
-    for (auto [key, payload] : *node_48) {
+    for (auto [key, payload] : *orig_node) {
       InsertRecord(key, payload);
     }
   }
@@ -274,7 +274,7 @@ class Node256 : public NodeHeader<Payload>
   Shrink()  //
       -> Node*
   {
-    return new Node48_t{this};
+    return new Smaller{this};
   }
 
   /*##########################################################################*
@@ -291,9 +291,9 @@ class Node256 : public NodeHeader<Payload>
   auto
   SearchRecord(                   //
       const uint8_t partial_key)  //
-      -> RecordRef_t
+      -> RecordRef
   {
-    return GetRecord(partial_key).IsEmpty() ? RecordRef_t{} : GetRecordRef(partial_key);
+    return GetRecord(partial_key).IsEmpty() ? RecordRef{} : GetRecordRef(partial_key);
   }
 
   /**
@@ -394,9 +394,9 @@ class Node256 : public NodeHeader<Payload>
   auto
   GetRecord(                   //
       const size_t pos) const  //
-      -> Record_t
+      -> Record
   {
-    return Record_t{containers_[pos], HasPayloadAt(payload_flags_, pos)};
+    return Record{containers_[pos], HasPayloadAt(payload_flags_, pos)};
   }
 
   /**
@@ -407,9 +407,9 @@ class Node256 : public NodeHeader<Payload>
   auto
   GetRecordRef(          //
       const size_t pos)  //
-      -> RecordRef_t
+      -> RecordRef
   {
-    return RecordRef_t{&(containers_[pos]), payload_flags_, pos};
+    return RecordRef{&(containers_[pos]), payload_flags_, pos};
   }
 
   /*##########################################################################*

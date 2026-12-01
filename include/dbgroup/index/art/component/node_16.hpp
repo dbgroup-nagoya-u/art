@@ -60,10 +60,10 @@ class Node16 : public NodeHeader<Payload>
 
   using Node = NodeHeader<Payload>;
   using Container = typename Node::Container;
-  using Record_t = typename Node::Record;
-  using RecordRef_t = typename Node::RecordRef;
-  using Node4_t = Node4<Payload>;
-  using Node48_t = Node48<Payload>;
+  using Record = typename Node::Record;
+  using RecordRef = typename Node::RecordRef;
+  using Smaller = Node4<Payload>;
+  using Larger = Node48<Payload>;
 
   // header members used in this class
   using Node::AddRecordCount;
@@ -193,7 +193,7 @@ class Node16 : public NodeHeader<Payload>
      */
     constexpr auto
     operator*() const  //
-        -> std::pair<uint8_t, Record_t>
+        -> std::pair<uint8_t, Record>
     {
       const auto [key, idx] = indexes_[pos_];
       return {key, node_->GetRecord(idx)};
@@ -270,12 +270,12 @@ class Node16 : public NodeHeader<Payload>
   /**
    * @brief Create an expanded/shrunk node with a capacity of 16.
    *
-   * @tparam Node4Or48 A class of node with a capacity of 4/48.
+   * @tparam Orig A class of original nodes (i.e., Node4 or Node48).
    * @param orig_node An original node.
    */
-  template <class Node4Or48>
+  template <class Orig>
   explicit constexpr Node16(  //
-      const Node4Or48* orig_node)
+      const Orig* orig_node)
       : Node{kNode16, orig_node}
   {
     for (auto [key, payload] : *orig_node) {
@@ -308,7 +308,7 @@ class Node16 : public NodeHeader<Payload>
   Expand()  //
       -> Node*
   {
-    return new Node48_t{this};
+    return new Larger{this};
   }
 
   /**
@@ -320,7 +320,7 @@ class Node16 : public NodeHeader<Payload>
   Shrink()  //
       -> Node*
   {
-    return new Node4_t{this};
+    return new Smaller{this};
   }
 
   /*##########################################################################*
@@ -337,10 +337,10 @@ class Node16 : public NodeHeader<Payload>
   auto
   SearchRecord(           //
       const uint8_t key)  //
-      -> RecordRef_t
+      -> RecordRef
   {
     const auto pos = SearchPosition(key);
-    return (pos < 0) ? RecordRef_t{} : GetRecordRef(pos);
+    return (pos < 0) ? RecordRef{} : GetRecordRef(pos);
   }
 
   /**
@@ -476,9 +476,9 @@ class Node16 : public NodeHeader<Payload>
   auto
   GetRecord(                   //
       const size_t pos) const  //
-      -> Record_t
+      -> Record
   {
-    return Record_t{containers_[pos], HasPayloadAt(payload_flags_, pos)};
+    return Record{containers_[pos], HasPayloadAt(payload_flags_, pos)};
   }
 
   /**
@@ -489,9 +489,9 @@ class Node16 : public NodeHeader<Payload>
   auto
   GetRecordRef(          //
       const size_t pos)  //
-      -> RecordRef_t
+      -> RecordRef
   {
-    return RecordRef_t{&(containers_[pos]), payload_flags_, pos};
+    return RecordRef{&(containers_[pos]), payload_flags_, pos};
   }
 
   /*##########################################################################*

@@ -67,16 +67,16 @@ class Art
 
   using ScanKey = std::optional<std::tuple<Key, size_t, bool>>;
   using NodeType = component::NodeType;
-  using Node_t = component::NodeHeader<Payload>;
-  using Record_t = typename Node_t::Record;
-  using RecordRef_t = typename Node_t::RecordRef;
+  using Node = component::NodeHeader<Payload>;
+  using Record = typename Node::Record;
+  using RecordRef = typename Node::RecordRef;
   using PayWOPtr = WOPtr<Payload>;
-  using Node4_t = component::Node4<Payload>;
-  using Node16_t = component::Node16<Payload>;
-  using Node48_t = component::Node48<Payload>;
-  using Node256_t = component::Node256<Payload>;
-  using NodeIter_t = component::NodeIterator<Payload>;
-  using Stack_t = std::vector<std::pair<Node_t*, size_t>>;
+  using Node4 = component::Node4<Payload>;
+  using Node16 = component::Node16<Payload>;
+  using Node48 = component::Node48<Payload>;
+  using Node256 = component::Node256<Payload>;
+  using NodeIter = component::NodeIterator<Payload>;
+  using Stack = std::vector<std::pair<Node*, size_t>>;
 
   /*##########################################################################*
    * Internal constants
@@ -118,7 +118,7 @@ class Art
      * Type aliases
      *########################################################################*/
 
-    using IterStack_t = std::vector<NodeIter_t>;
+    using IterStack = std::vector<NodeIter>;
 
    public:
     /*########################################################################*
@@ -141,7 +141,7 @@ class Art
     Iterator(  //
         const ScanKey& begin_key,
         const ScanKey& end_key,
-        Node_t* root)
+        Node* root)
     {
       // check the end key for scanning
       if (end_key) {
@@ -312,7 +312,7 @@ class Art
           stack_.emplace_back(child);
         } else {
           // this path is on the rightmost of a scan range, so just go down
-          stack_.front() = NodeIter_t{child};
+          stack_.front() = NodeIter{child};
         }
         // stop at the header position because it may include a payload
         return;
@@ -363,10 +363,10 @@ class Art
      */
     void
     GetRecordFrom(  //
-        const NodeIter_t& iter)
+        const NodeIter& iter)
     {
       if (iter.IsEnd()) {
-        record_ = Record_t{};
+        record_ = Record{};
         return;
       }
       std::tie(key_[offset_], record_) = *iter;
@@ -409,18 +409,18 @@ class Art
      */
     void
     SearchTargetNode(  //
-        Node_t* node,
+        Node* node,
         const int64_t key_len,
         const bool closed)
     {
       // check the leftmost path to find the begin position
-      IterStack_t stack{};
+      IterStack stack{};
       while (true) {
         // check a compressed key
         const auto p_cmp = node->PrefixCmp(key_, key_len);
         if (p_cmp < 0) {
           // the prefix is smaller than the begin key
-          record_ = Record_t{};  // ignore the current position in a parent node
+          record_ = Record{};  // ignore the current position in a parent node
           --offset_;
           break;
         }
@@ -445,7 +445,7 @@ class Art
           // found the search key
           if (closed) break;
           if (!record_.HasChild()) {
-            record_ = Record_t{};  // ignore the current position
+            record_ = Record{};  // ignore the current position
           }
           // otherwise, go down to the child because its header may have the
           // search key (the constructor skips it for open intervals)
@@ -455,7 +455,7 @@ class Art
         // go down to the next level
         if (!record_.HasChild()) {
           // there is no child node, so begin from the next record
-          record_ = Record_t{};  // ignore the current position
+          record_ = Record{};  // ignore the current position
           break;
         }
         node = record_.GetChild();
@@ -500,10 +500,10 @@ class Art
      *########################################################################*/
 
     /// @brief The stack of iterators for each level.
-    IterStack_t stack_{};
+    IterStack stack_{};
 
     /// @brief A copy of the record in a current position.
-    Record_t record_{};
+    Record record_{};
 
     /// @brief The offset value of a current position.
     int64_t offset_{0};
@@ -640,7 +640,7 @@ class Art
     auto [node, offset] = stack.back();
     if (offset < key_len - 1 || offset < node->GetLevel()) {
       // prefix matching failed
-      InsertNewNodes(stack, binary_key, key_len, Record_t::FromPayload(src, pay_len));
+      InsertNewNodes(stack, binary_key, key_len, Record::FromPayload(src, pay_len));
       return;
     }
 
@@ -654,7 +654,7 @@ class Art
           // the node is full, so swap to a new node with more capacity
           node = ExpandNode(stack, binary_key);
         }
-        node->InsertRecord(partial_key, Record_t::FromPayload(src, pay_len));
+        node->InsertRecord(partial_key, Record::FromPayload(src, pay_len));
         return;
       }
 
@@ -703,7 +703,7 @@ class Art
     auto [node, offset] = stack.back();
     if (offset < key_len - 1 || offset < node->GetLevel()) {
       // prefix matching failed
-      InsertNewNodes(stack, binary_key, key_len, Record_t::FromPayload(src, pay_len));
+      InsertNewNodes(stack, binary_key, key_len, Record::FromPayload(src, pay_len));
       return true;
     }
 
@@ -717,7 +717,7 @@ class Art
           // the node is full, so swap to a new node with more capacity
           node = ExpandNode(stack, binary_key);
         }
-        node->InsertRecord(partial_key, Record_t::FromPayload(src, pay_len));
+        node->InsertRecord(partial_key, Record::FromPayload(src, pay_len));
         return true;
       }
 
@@ -929,7 +929,7 @@ class Art
    */
   static auto
   CopyPayload(  //
-      const RecordRef_t& record,
+      const RecordRef& record,
       PayloadBuf* const out)  //
       -> bool
   {
@@ -953,7 +953,7 @@ class Art
    */
   static void
   StorePayload(  //
-      RecordRef_t record,
+      RecordRef record,
       const void* payload,
       const size_t pay_len,
       Merger<Payload, Payload> merger)
@@ -985,7 +985,7 @@ class Art
    */
   static void
   DeleteChildren(  //
-      Node_t* node)
+      Node* node)
   {
     node->Visit([](auto* n) {
       for (auto [key, record] : *n) {
@@ -998,7 +998,7 @@ class Art
     });
 
     node->GetPayloadRef().Clear();
-    Node_t::Delete(node);
+    Node::Delete(node);
   }
 
   /**
@@ -1010,9 +1010,9 @@ class Art
    */
   auto
   ExpandNode(  //
-      Stack_t& stack,
+      Stack& stack,
       const uint8_t* key)  //
-      -> Node_t*
+      -> Node*
   {
     // create an expanded node
     auto* node = stack.back().first;
@@ -1029,7 +1029,7 @@ class Art
       parent->UpdateChild(key[parent_offset + parent->GetPrefixLength()], new_node);
     }
 
-    Node_t::Delete(node);
+    Node::Delete(node);
     return new_node;
   }
 
@@ -1041,7 +1041,7 @@ class Art
    */
   void
   ShrinkNode(  //
-      Stack_t& stack,
+      Stack& stack,
       const uint8_t* key)
   {
     // create a shrunk node
@@ -1071,7 +1071,7 @@ class Art
       }
     }
 
-    Node_t::Delete(node);
+    Node::Delete(node);
   }
 
   /*##########################################################################*
@@ -1088,17 +1088,17 @@ class Art
    */
   void
   InsertNewNodes(  //
-      Stack_t& stack,
+      Stack& stack,
       const uint8_t* key,
       const size_t key_len,
-      const Record_t& payload)
+      const Record& payload)
   {
     auto [node, offset] = stack.back();
     if (!node) {
       // the current node has the same prefix
       // create new nodes and insert them into the current node
       const auto partial_key = key[offset++];
-      auto* new_node = Node4_t::CreateNodes(key, key_len, offset, payload);
+      auto* new_node = Node4::CreateNodes(key, key_len, offset, payload);
       stack.pop_back();           // remove a dummy element
       node = stack.back().first;  // get the current node
 
@@ -1108,7 +1108,7 @@ class Art
           // the existing key is a prefix of the new key, so move its payload
           // into the header of the new child
           new_node->GetPayloadRef().Move(record.Load());
-          record.Move(Record_t{});
+          record.Move(Record{});
         } else {
           // there is a deleted record, so reuse it
           node->AddDeletedCount(-1);
@@ -1130,7 +1130,7 @@ class Art
     // create a new inner node with a partial-prefix key, and move the header
     // payload because it corresponds to the parent's partial key
     const auto match_len = node->GetMatchLengthWithPrefix(key, key_len, offset);
-    auto* new_inner = new Node4_t{key, offset, match_len};
+    auto* new_inner = new Node4{key, offset, match_len};
     new_inner->MovePayloadFrom(node);
 
     // insert the original inner node
@@ -1142,7 +1142,7 @@ class Art
     offset += match_len;
     const auto partial_key = key[offset++];
     if (offset < key_len) {
-      auto* new_node = Node4_t::CreateNodes(key, key_len, offset, payload);
+      auto* new_node = Node4::CreateNodes(key, key_len, offset, payload);
       new_inner->InsertRecord(partial_key, new_node);
     } else if (partial_key == node_key) {
       // the key ends at the original node, so embed the payload in its header
@@ -1173,9 +1173,9 @@ class Art
   SearchTargetNode(  //
       const uint8_t* key,
       const int64_t key_len) const  //
-      -> Stack_t
+      -> Stack
   {
-    Stack_t stack{};
+    Stack stack{};
     stack.reserve(sizeof(Key));
     auto* node = root_;
     int64_t offset = 0;
@@ -1223,7 +1223,7 @@ class Art
    *##########################################################################*/
 
   /// @brief The root node of this tree.
-  Node_t* root_{new Node4_t{}};
+  Node* root_{new Node4{}};
 };
 
 /**

@@ -130,12 +130,12 @@ class NodeIterator
    * Type aliases
    *##########################################################################*/
 
-  using Record_t = typename NodeHeader<Payload>::Record;
-  using Node_t = NodeHeader<Payload>;
-  using Iter4_t = typename Node4<Payload>::Iterator;
-  using Iter16_t = typename Node16<Payload>::Iterator;
-  using Iter48_t = typename Node48<Payload>::Iterator;
-  using Iter256_t = typename Node256<Payload>::Iterator;
+  using Record = typename NodeHeader<Payload>::Record;
+  using Node = NodeHeader<Payload>;
+  using Iter4 = typename Node4<Payload>::Iterator;
+  using Iter16 = typename Node16<Payload>::Iterator;
+  using Iter48 = typename Node48<Payload>::Iterator;
+  using Iter256 = typename Node256<Payload>::Iterator;
 
  public:
   /*##########################################################################*
@@ -148,7 +148,7 @@ class NodeIterator
    * @param node A node to be scanned.
    */
   explicit NodeIterator(  //
-      Node_t* node)
+      Node* node)
       : node_{node}
   {
     node_->Visit([&](auto* n) { Construct(n, n); });
@@ -161,7 +161,7 @@ class NodeIterator
    * @param pos An initial position of this iterator.
    */
   NodeIterator(  //
-      Node_t* node,
+      Node* node,
       const size_t pos)
       : node_{node}
   {
@@ -176,7 +176,7 @@ class NodeIterator
    * @param closed A flag for indicating a closed-interval.
    */
   NodeIterator(  //
-      Node_t* node,
+      Node* node,
       const uint8_t partial_key,
       const bool closed)
       : node_{node}
@@ -234,7 +234,7 @@ class NodeIterator
    */
   auto
   operator*() const  //
-      -> std::pair<uint8_t, Record_t>
+      -> std::pair<uint8_t, Record>
   {
     return node_->Visit([&](auto* n) { return *GetIter(n); });
   }
@@ -249,7 +249,7 @@ class NodeIterator
   [[nodiscard]]
   constexpr auto
   GetNode() const  //
-      -> Node_t*
+      -> Node*
   {
     return node_;
   }
@@ -285,11 +285,11 @@ class NodeIterator
 
   /// @brief The size of a buffer for retaining any type of iterators.
   static constexpr size_t kBufSize =
-      std::max({sizeof(Iter4_t), sizeof(Iter16_t), sizeof(Iter48_t), sizeof(Iter256_t)});
+      std::max({sizeof(Iter4), sizeof(Iter16), sizeof(Iter48), sizeof(Iter256)});
 
   /// @brief The alignment of a buffer for retaining any type of iterators.
   static constexpr size_t kBufAlign =
-      std::max({alignof(Iter4_t), alignof(Iter16_t), alignof(Iter48_t), alignof(Iter256_t)});
+      std::max({alignof(Iter4), alignof(Iter16), alignof(Iter48), alignof(Iter256)});
 
   /*##########################################################################*
    * Internal utilities
@@ -345,17 +345,17 @@ class NodeIterator
    *##########################################################################*/
 
   // the internal buffer is overwritten without calling destructors
-  static_assert(std::is_trivially_destructible_v<Iter4_t>);
-  static_assert(std::is_trivially_destructible_v<Iter16_t>);
-  static_assert(std::is_trivially_destructible_v<Iter48_t>);
-  static_assert(std::is_trivially_destructible_v<Iter256_t>);
+  static_assert(std::is_trivially_destructible_v<Iter4>);
+  static_assert(std::is_trivially_destructible_v<Iter16>);
+  static_assert(std::is_trivially_destructible_v<Iter48>);
+  static_assert(std::is_trivially_destructible_v<Iter256>);
 
   /*##########################################################################*
    * Internal member variables
    *##########################################################################*/
 
   /// @brief A node to be scanned.
-  Node_t* node_{};
+  Node* node_{};
 
   /// @brief A buffer for retaining the iterator of an actual node type.
   alignas(kBufAlign) std::byte buf_[kBufSize];
