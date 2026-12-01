@@ -554,7 +554,8 @@ class Art
      *########################################################################*/
 
     /**
-     * @brief A pair of a node snapshot and an iterator over it.
+     * @brief A node snapshot, an iterator over it, and its relation to the end
+     * key.
      *
      */
     struct Level {
@@ -563,6 +564,10 @@ class Art
 
       /// @brief An iterator over the snapshot.
       NodeIter iter;
+
+      /// @brief A flag for indicating the node is on the path of the end key
+      /// (i.e., the preceding partial keys match the end key).
+      bool on_end_path;
     };
 
     using IterStack = std::vector<Level>;
@@ -763,7 +768,6 @@ class Art
       std::memcpy(end_key_, ConvertToBinaryData(e_key), e_len);
       end_key_len_ = static_cast<int64_t>(e_len);
       end_is_closed_ = e_closed;
-      has_end_key_ = true;
     }
 
     /**
@@ -775,7 +779,7 @@ class Art
     MoveToLeftmost(  //
         Node* root)
     {
-      auto&& level = MakeLevel(root);
+      auto&& level = MakeLevel(root, end_key_len_ > 0);
       record_ = level.iter.GetNode()->GetRecord();
       stack_.emplace_back(std::move(level));
       offset_ = -1;
@@ -866,7 +870,7 @@ class Art
     TrimStackWithEndKey(  //
         IterStack&& stack)
     {
-      if (!has_end_key_) {
+      if (end_key_len_ == 0) {
         // all the traversed nodes are in the scan range
         stack_ = std::move(stack);
         return;
@@ -891,7 +895,7 @@ class Art
         if (p_cmp < 0 || r_cmp < 0 || &level == &stack.back()) {
           // the prefix is smaller than the end key (or the current record matches the
           // closed end key in the bottom node), so the partial tree is to be scanned
-          has_end_key_ = p_cmp == 0;
+          level.on_end_path = p_cmp == 0;
           stack_.emplace_back(std::move(level));
           continue;
         }
@@ -921,8 +925,9 @@ class Art
       if (!MoveToNextRecord()) return;                           // scanning has finished
 
       // update a current record and check the end condition
-      GetRecordFrom(stack_.back().iter);
-      if (CompareWithEndKey(offset_) > 0) {
+      const auto& level = stack_.back();
+      GetRecordFrom(level.iter);
+      if (level.on_end_path && CompareWithEndKey(offset_) > 0) {
         stack_.clear();  // a current position exceeds the end key
       }
     }
@@ -935,24 +940,25 @@ class Art
     void
     GoDown()
     {
-      auto&& level = MakeLevel(record_.GetChild());
+      auto& parent = stack_.back();
+      const auto on_end_path = parent.on_end_path && CompareWithEndKey(offset_) >= 0;
+      auto&& level = MakeLevel(record_.GetChild(), on_end_path);
       record_ = level.iter.GetNode()->GetRecord();
-      if (CompareWithEndKey(offset_) < 0) {
-        // keep parent nodes for backtracking
-        stack_.emplace_back(std::move(level));
+      if (on_end_path) {
+        // the remaining records in the parent exceed the end key, so release it
+        pool_.emplace_back(std::move(parent.snapshot));
+        parent = std::move(level);
       } else {
-        // this path is on the rightmost of a scan range, so just go down
-        pool_.emplace_back(std::move(stack_.front().snapshot));
-        stack_.front() = std::move(level);
+        // keep the parent node for backtracking
+        stack_.emplace_back(std::move(level));
       }
     }
 
     /**
      * @brief Move from the header position into the records of a given node.
      *
-     * If the node is on the rightmost path of a scan range, this function
-     * compares its prefix with the end key. The prefix is then copied into the
-     * current key.
+     * If the node is on the path of the end key, this function compares its
+     * prefix with the end key. The prefix is then copied into the current key.
      *
      * @param node The node at a current header position.
      * @retval true if the records of the node can be scanned.
@@ -964,14 +970,14 @@ class Art
         Node* node)  //
         -> bool
     {
-      if (has_end_key_ && stack_.size() == 1) {
+      if (auto& level = stack_.back(); level.on_end_path) {
         const auto cmp = node->PrefixCmp(end_key_, end_key_len_);
         if (cmp > 0) {  // a current position exceeds the end key
           stack_.clear();
           return false;
         }
-        if (cmp < 0) {  // all the remaining child nodes are in the scan range
-          has_end_key_ = false;
+        if (cmp < 0) {  // all the remaining records are in the scan range
+          level.on_end_path = false;
         }
       }
 
@@ -1042,11 +1048,14 @@ class Art
      * Note that this function reuses the buffers of released levels.
      *
      * @param node A source node.
+     * @param on_end_path A flag for indicating the node is on the path of the
+     * end key.
      * @return A level whose iterator indicates the header of the snapshot.
      */
     auto
-    MakeLevel(       //
-        Node* node)  //
+    MakeLevel(  //
+        Node* node,
+        const bool on_end_path = false)  //
         -> Level
     {
       NodeSnapshot snapshot{};
@@ -1055,7 +1064,7 @@ class Art
         pool_.pop_back();
       }
       auto* copy = snapshot.Copy(node);
-      return Level{std::move(snapshot), NodeIter{copy}};
+      return Level{std::move(snapshot), NodeIter{copy}, on_end_path};
     }
 
     /*########################################################################*
@@ -1067,8 +1076,9 @@ class Art
      * @retval A negative value if the iterator does not reach the end key.
      * @retval A positive value if the iterator has exceeded the end key.
      * @retval zero if the iterator partially/completely matches the end key.
-     * @note This function assumes that the preceding partial keys match the
-     * end key.
+     * @note This function assumes that the end key exists and the preceding
+     * partial keys match it (i.e., a current level is on the path of the end
+     * key).
      */
     [[nodiscard]]
     auto
@@ -1076,7 +1086,6 @@ class Art
         const size_t offset) const  //
         -> int
     {
-      if (!has_end_key_ || stack_.size() > 1) return -1;
       if (offset >= static_cast<size_t>(end_key_len_)) return 1;  // longer than the end key
 
       const int cur_key = key_[offset];
@@ -1102,11 +1111,8 @@ class Art
     /// @brief The offset value of a current position.
     int64_t offset_{};
 
-    /// @brief The length of the end key if it exists.
+    /// @brief The length of the end key if it exists (zero otherwise).
     int64_t end_key_len_{};
-
-    /// @brief A flag for indicating this scanning has the end key.
-    bool has_end_key_{};
 
     /// @brief A flag for indicating the end position is closed-interval.
     bool end_is_closed_{};
