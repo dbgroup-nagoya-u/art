@@ -471,6 +471,35 @@ TYPED_TEST(ArtFixture, WriteAfterDeletingAllRecordsSucceeds)
   }
 }
 
+TYPED_TEST(ArtFixture, DeletingPrefixKeysRemovesEmptyNodesAndKeepsOthers)
+{
+  typename TestFixture::VarIndex index{};
+  auto short_key = TestFixture::MakeKey(16);
+  auto long_key = TestFixture::MakeKey(17);
+  auto other_key = TestFixture::MakeKey(2, 'z');
+  TestFixture::Write(index, other_key, 0);
+
+  for (const auto long_first : {true, false}) {
+    TestFixture::Write(index, short_key, 1);
+    TestFixture::Write(index, long_key, 2);
+
+    // the node with the header payload becomes empty after the deletions
+    if (long_first) {
+      EXPECT_EQ(TestFixture::Delete(index, long_key), TestFixture::MakePayload(2));
+      EXPECT_EQ(TestFixture::Delete(index, short_key), TestFixture::MakePayload(1));
+    } else {
+      EXPECT_EQ(TestFixture::Delete(index, short_key), TestFixture::MakePayload(1));
+      EXPECT_EQ(TestFixture::Delete(index, long_key), TestFixture::MakePayload(2));
+    }
+    EXPECT_FALSE(TestFixture::Read(index, short_key));
+    EXPECT_FALSE(TestFixture::Read(index, long_key));
+
+    const auto& records = TestFixture::ScanAll(index);
+    ASSERT_EQ(records.size(), 1);
+    EXPECT_EQ(records.front().first, other_key);
+  }
+}
+
 TYPED_TEST(ArtFixture, WriteAfterDeletingAllPrefixKeysSucceeds)
 {
   constexpr size_t kMaxLen = 20;

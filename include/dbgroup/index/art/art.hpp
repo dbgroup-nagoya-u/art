@@ -414,7 +414,20 @@ class Art
         return true;
       }
       if (!record.HasChild()) return false;  // a payload has been deleted
-      node = record.GetChild();              // check child's header
+
+      // a child node may have a payload in its header
+      auto* child = record.GetChild();
+      auto&& header = child->GetPayloadRef();
+      if (!CopyPayload(header, old)) return false;
+      header.Clear();
+      if (child->CanShrink()) {
+        // the child node may become empty, so remove/shrink it (note that
+        // `ShrinkNode` requires the offsets of parent nodes before their prefixes)
+        stack.back().second = offset - node->GetPrefixLength();
+        stack.emplace_back(child, offset + 1);
+        ShrinkNode(stack, binary_key);
+      }
+      return true;
     }
 
     // a node may have a payload in its header
