@@ -29,6 +29,7 @@
 
 // local sources
 #include "dbgroup/index/art/component/common.hpp"
+#include "dbgroup/index/art/component/node.hpp"
 #include "dbgroup/index/art/component/node_16.hpp"
 #include "dbgroup/index/art/component/node_256.hpp"
 #include "dbgroup/index/art/component/node_4.hpp"
@@ -54,6 +55,7 @@ class NodeFixture : public testing::Test
   using Node16_t = Node16<Payload>;
   using Node48_t = Node48<Payload>;
   using Node256_t = Node256<Payload>;
+  using NodePtr_t = std::unique_ptr<Node_t, decltype(&Node_t::Delete)>;
 
   /*##########################################################################*
    * Setup/Teardown
@@ -63,7 +65,7 @@ class NodeFixture : public testing::Test
   SetUp() override
   {
     auto* node_4 = new Node4_t{};
-    node_ = std::unique_ptr<Node_t>{node_4};
+    node_ = NodePtr_t{node_4, &Node_t::Delete};
   }
 
   void
@@ -222,15 +224,15 @@ class NodeFixture : public testing::Test
     const auto& out_payload = container->GetPayload();
     EXPECT_EQ(out_payload, payload);
 
-    delete node;
-    delete child;
+    Node_t::Delete(node);
+    Node_t::Delete(child);
   }
 
   /*##########################################################################*
    * Internal member variables
    *##########################################################################*/
 
-  std::unique_ptr<Node_t> node_{nullptr};
+  NodePtr_t node_{nullptr, &Node_t::Delete};
 };
 
 /*############################################################################*

@@ -103,6 +103,14 @@ NodeHeader<Payload>::Shrink()  //
   return Visit([](auto* n) { return n->Shrink(); });
 }
 
+template <class Payload>
+void
+NodeHeader<Payload>::Delete(  //
+    NodeHeader* node)
+{
+  node->Visit([](auto* n) { delete n; });
+}
+
 /*############################################################################*
  * Iterators dispatched to each node type
  *############################################################################*/

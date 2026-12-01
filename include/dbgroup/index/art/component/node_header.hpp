@@ -113,12 +113,6 @@ class NodeHeader
   auto operator=(NodeHeader&&) noexcept -> NodeHeader& = default;
 
   /*##########################################################################*
-   * Public destructors
-   *##########################################################################*/
-
-  ~NodeHeader() = default;
-
-  /*##########################################################################*
    * Public getters
    *##########################################################################*/
 
@@ -494,7 +488,27 @@ class NodeHeader
   auto Shrink()  //
       -> NodeHeader*;
 
+  /**
+   * @brief Release a given node as its actual type.
+   *
+   * @param node a node to be released.
+   */
+  static void Delete(  //
+      NodeHeader* node);
+
  protected:
+  /*##########################################################################*
+   * Protected destructors
+   *##########################################################################*/
+
+  /**
+   * @brief Destroy the node object.
+   *
+   * Note that this destructor is protected to forbid releasing nodes via the
+   * pointers to this class. Use `Delete()` instead.
+   */
+  ~NodeHeader() = default;
+
   /*##########################################################################*
    * Internal utilities for subclasses
    *##########################################################################*/

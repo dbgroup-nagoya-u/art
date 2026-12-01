@@ -47,7 +47,22 @@ class NodeHeaderFixture : public testing::Test
 
   using Payload = uint64_t;
   using Container = PayloadContainer<Payload>;
-  using Header = NodeHeader<Payload>;
+
+  /**
+   * @brief A class for creating and releasing a node header in tests.
+   *
+   * Note that the destructor of `NodeHeader` is protected, so this class makes
+   * it public implicitly.
+   */
+  class Header : public NodeHeader<Payload>
+  {
+   public:
+    /*########################################################################*
+     * Public constructors and assignment operators
+     *########################################################################*/
+
+    using NodeHeader<Payload>::NodeHeader;
+  };
 
   /*##########################################################################*
    * Setup/Teardown

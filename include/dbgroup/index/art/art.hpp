@@ -947,7 +947,7 @@ class Art
       }
     });
 
-    delete node;
+    Node_t::Delete(node);
   }
 
   /**
@@ -978,7 +978,7 @@ class Art
       parent->UpdateChild(key[parent_offset + parent->GetPrefixLength()], new_node);
     }
 
-    delete node;
+    Node_t::Delete(node);
     return new_node;
   }
 
@@ -1020,7 +1020,7 @@ class Art
       }
     }
 
-    delete node;
+    Node_t::Delete(node);
   }
 
   /*##########################################################################*
