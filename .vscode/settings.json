@@ -91,6 +91,7 @@
     "alignas",
     "ARTful",
     "bugprone",
+    "cmpeq",
     "Constexpr",
     "cppcoreguidelines",
     "ctest",
@@ -120,8 +121,8 @@
     "SIMD",
     "STREQUAL",
     "tsan",
-    "VARLEN",
     "varlen",
+    "VARLEN",
     "Warray",
     "Wextra"
   ],

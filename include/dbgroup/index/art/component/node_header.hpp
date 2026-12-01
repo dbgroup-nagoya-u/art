@@ -38,7 +38,7 @@ namespace dbgroup::index::art::component
 /**
  * @brief A class for representing the common header of ART nodes.
  *
- * @tparam Payload a payload class to be retained.
+ * @tparam Payload A payload class to be retained.
  * @note All the node types (i.e., Node4/16/48/256) inherit this class, and
  * traversal code accesses each node through this class. The actual node type
  * is identified by `GetNodeType()`.
@@ -85,7 +85,7 @@ class NodeHeader
     }
 
     /**
-     * @return the node pointer in this word.
+     * @return The node pointer in this word.
      */
     [[nodiscard]]
     auto
@@ -96,7 +96,7 @@ class NodeHeader
     }
 
     /**
-     * @return the address of the payload in this word or its block.
+     * @return The address of the payload in this word or its block.
      */
     [[nodiscard]]
     auto
@@ -111,7 +111,7 @@ class NodeHeader
     }
 
     /**
-     * @return the length of the payload represented by this word.
+     * @return The length of the payload represented by this word.
      */
     [[nodiscard]]
     auto
@@ -130,8 +130,8 @@ class NodeHeader
     /**
      * @brief Copy the payload represented by this word into a given buffer.
      *
-     * @param out a destination address.
-     * @return the length of the copied payload.
+     * @param out A destination address.
+     * @return The length of the copied payload.
      */
     auto
     CopyPayload(          //
@@ -152,7 +152,7 @@ class NodeHeader
     /**
      * @brief Store a given node pointer into this word.
      *
-     * @param child a node pointer to be stored.
+     * @param child A node pointer to be stored.
      */
     void
     SetChild(  //
@@ -166,8 +166,8 @@ class NodeHeader
      *
      * If payloads cannot be inlined, this function allocates a memory block.
      *
-     * @param payload the address of a payload to be stored.
-     * @param pay_len the length of the payload.
+     * @param payload The address of a payload to be stored.
+     * @param pay_len The length of the payload.
      */
     void
     InitPayload(  //
@@ -197,8 +197,8 @@ class NodeHeader
      * Fixed-length payloads reuse an allocated block, and variable-length ones
      * are reallocated because their lengths may change.
      *
-     * @param payload the address of a payload to be stored.
-     * @param pay_len the length of the payload.
+     * @param payload The address of a payload to be stored.
+     * @param pay_len The length of the payload.
      */
     void
     UpdatePayload(  //
@@ -261,7 +261,7 @@ class NodeHeader
      *########################################################################*/
 
     /**
-     * @return the address of a payload block.
+     * @return The address of a payload block.
      */
     [[nodiscard]]
     auto
@@ -300,8 +300,8 @@ class NodeHeader
     /**
      * @brief Create a copy of a record.
      *
-     * @param container a word in a node.
-     * @param has_payload a flag for indicating the word is a payload.
+     * @param container A word in a node.
+     * @param has_payload A flag for indicating the word is a payload.
      */
     constexpr Record(  //
         const Container& container,
@@ -321,9 +321,9 @@ class NodeHeader
      * Note that the created record owns the payload, so it must be moved into
      * a node (see `RecordRef::Move`).
      *
-     * @param payload the address of a payload to be stored.
-     * @param pay_len the length of the payload.
-     * @return a record with the payload.
+     * @param payload The address of a payload to be stored.
+     * @param pay_len The length of the payload.
+     * @return A record with the payload.
      */
     static auto
     FromPayload(  //
@@ -378,7 +378,7 @@ class NodeHeader
     }
 
     /**
-     * @return the node pointer in this record.
+     * @return The node pointer in this record.
      */
     [[nodiscard]]
     auto
@@ -389,7 +389,7 @@ class NodeHeader
     }
 
     /**
-     * @return the address of the payload in this record.
+     * @return The address of the payload in this record.
      * @note This record must contain a payload.
      */
     [[nodiscard]]
@@ -401,7 +401,7 @@ class NodeHeader
     }
 
     /**
-     * @return the length of the payload in this record.
+     * @return The length of the payload in this record.
      * @note This record must contain a payload.
      */
     [[nodiscard]]
@@ -415,8 +415,8 @@ class NodeHeader
     /**
      * @brief Copy the payload in this record into a given buffer.
      *
-     * @param out a destination address.
-     * @return the length of the copied payload.
+     * @param out A destination address.
+     * @return The length of the copied payload.
      * @note This record must contain a payload.
      */
     auto
@@ -428,7 +428,7 @@ class NodeHeader
     }
 
     /**
-     * @return the word in this record.
+     * @return The word in this record.
      */
     [[nodiscard]]
     constexpr auto
@@ -443,7 +443,7 @@ class NodeHeader
      *########################################################################*/
 
     /**
-     * @brief Release the payload referred by this record if exist.
+     * @brief Release the payload referred to by this record if it exists.
      *
      * Note that this function is used to destruct a tree, so the original
      * record in a node is not modified.
@@ -488,9 +488,9 @@ class NodeHeader
     /**
      * @brief Create a reference to a record in a node.
      *
-     * @param container a word in a node.
-     * @param flags a bitmap for indicating each word is a payload.
-     * @param pos the position of the word.
+     * @param container A word in a node.
+     * @param flags A bitmap for indicating each word is a payload.
+     * @param pos The position of the word.
      */
     constexpr RecordRef(  //
         Container* container,
@@ -522,7 +522,7 @@ class NodeHeader
      *########################################################################*/
 
     /**
-     * @return a copy of the record.
+     * @return A copy of the record.
      */
     [[nodiscard]]
     constexpr auto
@@ -557,7 +557,7 @@ class NodeHeader
     }
 
     /**
-     * @return the node pointer in the record.
+     * @return The node pointer in the record.
      */
     [[nodiscard]]
     auto
@@ -570,8 +570,8 @@ class NodeHeader
     /**
      * @brief Copy the payload in the record into a given buffer.
      *
-     * @param out a destination address.
-     * @return the length of the copied payload.
+     * @param out A destination address.
+     * @return The length of the copied payload.
      * @note The record must contain a payload.
      */
     auto
@@ -591,8 +591,8 @@ class NodeHeader
      *
      * Note that the record must not contain a node pointer.
      *
-     * @param payload the address of a payload to be stored.
-     * @param pay_len the length of the payload.
+     * @param payload The address of a payload to be stored.
+     * @param pay_len The length of the payload.
      */
     void
     SetPayload(  //
@@ -612,7 +612,7 @@ class NodeHeader
      *
      * If the record contains a payload, this function releases it.
      *
-     * @param child a node pointer to be stored (nullptr clears the record).
+     * @param child A node pointer to be stored (nullptr clears the record).
      */
     void
     SetChild(  //
@@ -631,7 +631,7 @@ class NodeHeader
      * Note that the record must be empty, and the ownership of a payload is
      * transferred from the given record.
      *
-     * @param record a record to be moved.
+     * @param record A record to be moved.
      */
     void
     Move(  //
@@ -648,8 +648,8 @@ class NodeHeader
     /**
      * @brief Store a node pointer or a record into the record.
      *
-     * @tparam T a class of values (NodeHeader * or Record).
-     * @param value a value to be stored.
+     * @tparam T A class of values (NodeHeader * or Record).
+     * @param value A value to be stored.
      */
     template <class T>
     void
@@ -665,7 +665,7 @@ class NodeHeader
     }
 
     /**
-     * @brief Clear the record and release its payload if exist.
+     * @brief Clear the record and release its payload if it exists.
      *
      */
     void
@@ -680,8 +680,8 @@ class NodeHeader
      *########################################################################*/
 
     /**
-     * @param pos the position of a word.
-     * @return a bit mask for the flag of the word.
+     * @param pos The position of a word.
+     * @return A bit mask for the flag of the word.
      */
     static constexpr auto
     MaskAt(                //
@@ -725,8 +725,8 @@ class NodeHeader
   /**
    * @brief Create an expanded node header.
    *
-   * @param type the expanded node type.
-   * @param orig_node a node pointer before expansion.
+   * @param type The expanded node type.
+   * @param orig_node A node pointer before expansion.
    */
   constexpr NodeHeader(  //
       const NodeType type,
@@ -745,9 +745,9 @@ class NodeHeader
   /**
    * @brief Create a Node4 header with a given prefix.
    *
-   * @param key an original key.
-   * @param offset an offset to a prefix.
-   * @param match_len the length of a prefix.
+   * @param key An original key.
+   * @param offset An offset to a prefix.
+   * @param match_len The length of a prefix.
    */
   NodeHeader(  //
       const uint8_t* key,
@@ -822,11 +822,11 @@ class NodeHeader
   }
 
   /**
-   * @param key a key to be compared.
-   * @param key_len the length of the given key.
-   * @retval a negative value if the compressed key is smaller than the given
+   * @param key A key to be compared.
+   * @param key_len The length of the given key.
+   * @retval A negative value if the compressed key is smaller than the given
    * key.
-   * @retval a positive value if the compressed key is larger than the given
+   * @retval A positive value if the compressed key is larger than the given
    * key.
    * @retval zero otherwise.
    */
@@ -846,7 +846,7 @@ class NodeHeader
   }
 
   /**
-   * @return a node type (kNode4/16/48/256).
+   * @return A node type (kNode4/16/48/256).
    */
   [[nodiscard]]
   constexpr auto
@@ -857,7 +857,7 @@ class NodeHeader
   }
 
   /**
-   * @return the number of records in this node (includes deleted ones).
+   * @return The number of records in this node (includes deleted ones).
    */
   [[nodiscard]]
   constexpr auto
@@ -868,7 +868,7 @@ class NodeHeader
   }
 
   /**
-   * @return the number of records in this node (includes deleted ones).
+   * @return The level of this node (i.e., the end position of its prefix).
    */
   [[nodiscard]]
   constexpr auto
@@ -879,7 +879,7 @@ class NodeHeader
   }
 
   /**
-   * @return the length of a prefix-key.
+   * @return The length of a prefix-key.
    */
   [[nodiscard]]
   constexpr auto
@@ -890,8 +890,8 @@ class NodeHeader
   }
 
   /**
-   * @param pos the position to be extracted.
-   * @return a partial prefix-key.
+   * @param pos The position to be extracted.
+   * @return A partial prefix-key.
    */
   [[nodiscard]]
   constexpr auto
@@ -903,7 +903,7 @@ class NodeHeader
   }
 
   /**
-   * @return a copy of the embedded record in a header.
+   * @return A copy of the embedded record in a header.
    */
   [[nodiscard]]
   constexpr auto
@@ -914,7 +914,7 @@ class NodeHeader
   }
 
   /**
-   * @return a reference to the embedded record in a header.
+   * @return A reference to the embedded record in a header.
    */
   [[nodiscard]]
   constexpr auto
@@ -935,7 +935,7 @@ class NodeHeader
    * deleted records. Thus, for Node256, this function decreases the number of
    * records instead, so that the empty slots can accept new records.
    *
-   * @param diff the difference of the number of deleted records.
+   * @param diff The difference of the number of deleted records.
    */
   constexpr void
   AddDeletedCount(  //
@@ -951,7 +951,7 @@ class NodeHeader
   /**
    * @brief Reduce the prefix-key.
    *
-   * @param reduce_len the length of reduction.
+   * @param reduce_len The length of reduction.
    */
   void
   ReducePrefix(  //
@@ -966,7 +966,7 @@ class NodeHeader
    *
    * Note that the payload is not copied, and the given header becomes empty.
    *
-   * @param node a node whose header payload is moved.
+   * @param node A node whose header payload is moved.
    */
   void
   MovePayloadFrom(  //
@@ -990,14 +990,14 @@ class NodeHeader
    * that ends at the prefix does not belong to this node (the header payload
    * corresponds to the partial key in a parent node).
    *
-   * @param key an original key.
-   * @param key_len the length of the key.
-   * @param offset an offset to the start position.
+   * @param key An original key.
+   * @param key_len The length of the key.
+   * @param offset An offset to the start position.
    * @retval true if the keys have the same prefix and the given key continues.
    * @retval false otherwise.
    */
   auto
-  HasSamePrifixWith(  //
+  HasSamePrefixWith(  //
       const uint8_t* key,
       const size_t key_len,
       int64_t& offset) const  //
@@ -1005,7 +1005,7 @@ class NodeHeader
   {
     if (key_len - offset > prefix_.length
         && std::memcmp(&(key[offset]), prefix_.key, prefix_.length) == 0) {
-      // the prefix of a given key matches a commpressed key
+      // the prefix of a given key matches a compressed key
       offset += prefix_.length;
       return true;
     }
@@ -1013,10 +1013,10 @@ class NodeHeader
   }
 
   /**
-   * @param key an original key.
-   * @param key_len the length of the key.
-   * @param offset an offset to the start position.
-   * @return the matching length of a given key and the embedded key.
+   * @param key An original key.
+   * @param key_len The length of the key.
+   * @param offset An offset to the start position.
+   * @return The matching length of a given key and the embedded key.
    */
   constexpr auto
   GetMatchLengthWithPrefix(  //
@@ -1040,8 +1040,8 @@ class NodeHeader
   /**
    * @brief Copy the compressed key of this node to a given key.
    *
-   * @param key a target key region.
-   * @param offset an offset value for indicating the begin position.
+   * @param key A target key region.
+   * @param offset An offset value for indicating the begin position.
    */
   void
   CopyPrefixTo(  //
@@ -1060,7 +1060,7 @@ class NodeHeader
   // depend on all the node types.
 
   /**
-   * @brief Call a given function with this node casted to its actual type.
+   * @brief Call a given function with this node cast to its actual type.
    *
    * @tparam Func A class of functions that receive a pointer to each node type.
    * @param func A function to be called.
@@ -1074,22 +1074,22 @@ class NodeHeader
   /**
    * @brief Search records by using a given key.
    *
-   * @param partial_key a search key.
-   * @retval a reference to a record if this node includes the given key.
-   * @retval a null reference otherwise.
+   * @param partial_key A search key.
+   * @retval A reference to a record if this node includes the given key.
+   * @retval A null reference otherwise.
    */
   auto SearchRecord(        //
       uint8_t partial_key)  //
       -> RecordRef;
 
   /**
-   * @brief Insert a given key and payload pair to this node.
+   * @brief Insert a given key and payload pair into this node.
    *
    * Note that this function does not check key's uniqueness.
    *
-   * @tparam T a target class (NodeHeader * or Record).
-   * @param key a partial key to be inserted.
-   * @param payload a child node or a payload record to be inserted.
+   * @tparam T A target class (NodeHeader * or Record).
+   * @param key A partial key to be inserted.
+   * @param payload A child node or a payload record to be inserted.
    */
   template <class T>
   void InsertRecord(  //
@@ -1099,8 +1099,8 @@ class NodeHeader
   /**
    * @brief Update a child node with a given key.
    *
-   * @param key a partial key to be updated.
-   * @param child a new child node.
+   * @param key A partial key to be updated.
+   * @param child A new child node.
    */
   void UpdateChild(  //
       uint8_t key,
@@ -1109,7 +1109,7 @@ class NodeHeader
   /**
    * @brief Expand this node to a larger capacity.
    *
-   * @return an expanded node.
+   * @return An expanded node.
    */
   auto Expand()  //
       -> NodeHeader*;
@@ -1117,7 +1117,7 @@ class NodeHeader
   /**
    * @brief Shrink this node to a smaller capacity.
    *
-   * @retval a shrinked node.
+   * @retval A shrunk node.
    * @retval nullptr if this node is Node4.
    */
   auto Shrink()  //
@@ -1126,7 +1126,7 @@ class NodeHeader
   /**
    * @brief Release a given node as its actual type.
    *
-   * @param node a node to be released.
+   * @param node A node to be released.
    */
   static void Delete(  //
       NodeHeader* node);
@@ -1163,30 +1163,30 @@ class NodeHeader
    * Internal member variables
    *##########################################################################*/
 
-  /// the type of this node.
+  /// @brief The type of this node.
   uint32_t node_type_ : 2;
 
-  /// a flag for indicating this node has been removed.
+  /// @brief A flag for indicating this node has been removed.
   uint32_t is_removed_ : 1;
 
-  /// the number of records (includes deleted ones) in this node.
+  /// @brief The number of records (includes deleted ones) in this node.
   uint32_t record_count_ : 9;
 
-  /// the number of deleted records.
+  /// @brief The number of deleted records.
   uint32_t deleted_count_ : 8;
 
-  /// the level of this node in an entire tree.
+  /// @brief The level of this node in an entire tree.
   uint32_t level_ : kLevelBitNum;
 
-  /// a flag for indicating the header has a payload.
+  /// @brief A flag for indicating the header has a payload.
   uint8_t payload_flag_{0};
 
   uint64_t : 0;  // align the following members (a lock word will be another word).
 
-  /// a compressed key.
+  /// @brief A compressed key.
   CompressedKey prefix_{};
 
-  /// an embedded payload.
+  /// @brief An embedded payload.
   Container payload_{};
 };
 

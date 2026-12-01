@@ -37,7 +37,7 @@ class Node48;
 /**
  * @brief A class for representing nodes with a capacity of 256.
  *
- * @tparam Payload a payload class to be retained.
+ * @tparam Payload A payload class to be retained.
  */
 template <class Payload>
 class Node256 : public NodeHeader<Payload>
@@ -75,7 +75,7 @@ class Node256 : public NodeHeader<Payload>
     /**
      * @brief Create an empty (indicating a header position) iterator.
      *
-     * @param node a node to be scanned.
+     * @param node A node to be scanned.
      */
     explicit constexpr Iterator(  //
         const Node256* node)
@@ -87,8 +87,8 @@ class Node256 : public NodeHeader<Payload>
     /**
      * @brief Create a new iterator.
      *
-     * @param node a node to be scanned.
-     * @param pos an initial position of this iterator.
+     * @param node A node to be scanned.
+     * @param pos An initial position of this iterator.
      */
     constexpr Iterator(  //
         const Node256* node,
@@ -97,7 +97,7 @@ class Node256 : public NodeHeader<Payload>
         , pos_{static_cast<int64_t>(pos)}
     {
       while (pos_ < static_cast<int64_t>(k256) && node_->GetRecord(pos_).IsEmpty()) {
-        // forward until the next not empty key
+        // forward until the next non-empty key
         ++pos_;
       }
     }
@@ -105,9 +105,9 @@ class Node256 : public NodeHeader<Payload>
     /**
      * @brief Create a new iterator.
      *
-     * @param node a node to be scanned.
-     * @param partial_key a search key for indicating a begin position.
-     * @param closed a flag for indicating a closed-interval.
+     * @param node A node to be scanned.
+     * @param partial_key A search key for indicating a begin position.
+     * @param closed A flag for indicating a closed-interval.
      */
     constexpr Iterator(  //
         const Node256* node,
@@ -117,7 +117,7 @@ class Node256 : public NodeHeader<Payload>
         , pos_{partial_key + (closed ? 0 : 1)}
     {
       while (pos_ < static_cast<int64_t>(k256) && node_->GetRecord(pos_).IsEmpty()) {
-        // forward until the next not empty key
+        // forward until the next non-empty key
         ++pos_;
       }
     }
@@ -139,7 +139,7 @@ class Node256 : public NodeHeader<Payload>
      *########################################################################*/
 
     /**
-     * @param iter an iterator to be compared.
+     * @param iter An iterator to be compared.
      * @retval true if the iterators are different.
      * @retval false otherwise.
      */
@@ -158,14 +158,14 @@ class Node256 : public NodeHeader<Payload>
         -> Iterator&
     {
       for (++pos_; pos_ < static_cast<int64_t>(k256) && node_->GetRecord(pos_).IsEmpty(); ++pos_) {
-        // forward until the next not empty key
+        // forward until the next non-empty key
       }
       return *this;
     }
 
     /**
-     * @retval 1st: a partial key of a current position.
-     * @retval 2nd: a copy of a corresponding record.
+     * @retval 1st: A partial key of a current position.
+     * @retval 2nd: A copy of a corresponding record.
      */
     constexpr auto
     operator*() const  //
@@ -208,10 +208,10 @@ class Node256 : public NodeHeader<Payload>
      * Internal member variables
      *########################################################################*/
 
-    /// a node to be scanned.
+    /// @brief A node to be scanned.
     const Node256* node_{nullptr};
 
-    /// a current position.
+    /// @brief A current position.
     int64_t pos_{0};
   };
 
@@ -222,8 +222,8 @@ class Node256 : public NodeHeader<Payload>
   /**
    * @brief Create an expanded node with a capacity of 256.
    *
-   * @tparam Node48 a class of node with a capacity of 48.
-   * @param node_48 an original node with 48 records.
+   * @tparam Node48 A class of node with a capacity of 48.
+   * @param node_48 An original node with 48 records.
    */
   template <class Node48>
   explicit constexpr Node256(  //
@@ -252,8 +252,8 @@ class Node256 : public NodeHeader<Payload>
    *##########################################################################*/
 
   /**
-   * @brief A dummy function for std::variant (this function must not be
-   * called).
+   * @brief Do nothing because the Node256 is the largest node (this function
+   * must not be called).
    *
    * @return nullptr.
    */
@@ -268,7 +268,7 @@ class Node256 : public NodeHeader<Payload>
   /**
    * @brief Shrink this node to a smaller capacity.
    *
-   * @return a shrinked node.
+   * @return A shrunk node.
    */
   auto
   Shrink()  //
@@ -284,9 +284,9 @@ class Node256 : public NodeHeader<Payload>
   /**
    * @brief Search records by using a given key.
    *
-   * @param partial_key a search key.
-   * @retval a reference to a record if this node includes the given key.
-   * @retval a null reference otherwise.
+   * @param partial_key A search key.
+   * @retval A reference to a record if this node includes the given key.
+   * @retval A null reference otherwise.
    */
   auto
   SearchRecord(                   //
@@ -297,12 +297,12 @@ class Node256 : public NodeHeader<Payload>
   }
 
   /**
-   * @brief Insert a given key and payload pair to this node.
+   * @brief Insert a given key and payload pair into this node.
    *
    * Note that this function does not check key's uniqueness.
    *
-   * @param key a partial key to be inserted.
-   * @param payload a child node or a payload record to be inserted.
+   * @param key A partial key to be inserted.
+   * @param payload A child node or a payload record to be inserted.
    */
   template <class T>
   void
@@ -319,8 +319,8 @@ class Node256 : public NodeHeader<Payload>
   /**
    * @brief Update a child node with a given key.
    *
-   * @param key a partial key to be updated.
-   * @param child a new child node.
+   * @param key A partial key to be updated.
+   * @param child A new child node.
    */
   void
   UpdateChild(  //
@@ -336,9 +336,9 @@ class Node256 : public NodeHeader<Payload>
    * Note that if a target node does not have a search key, the position of an
    * iterator moves to the next record.
    *
-   * @param partial_key a search key.
-   * @param closed a flag for indicating closed-interval.
-   * @return an iterator that indicates the position of a search key.
+   * @param partial_key A search key.
+   * @param closed A flag for indicating closed-interval.
+   * @return An iterator that indicates the position of a search key.
    */
   [[nodiscard]]
   constexpr auto
@@ -351,7 +351,7 @@ class Node256 : public NodeHeader<Payload>
   }
 
   /**
-   * @return an iterator that indicates a header of the node.
+   * @return An iterator that indicates a header of the node.
    */
   [[nodiscard]]
   constexpr auto
@@ -387,8 +387,8 @@ class Node256 : public NodeHeader<Payload>
    *##########################################################################*/
 
   /**
-   * @param pos the position of a record.
-   * @return a copy of the record.
+   * @param pos The position of a record.
+   * @return A copy of the record.
    */
   [[nodiscard]]
   auto
@@ -400,8 +400,8 @@ class Node256 : public NodeHeader<Payload>
   }
 
   /**
-   * @param pos the position of a record.
-   * @return a reference to the record.
+   * @param pos The position of a record.
+   * @return A reference to the record.
    */
   [[nodiscard]]
   auto
@@ -416,10 +416,10 @@ class Node256 : public NodeHeader<Payload>
    * Internal member variables
    *##########################################################################*/
 
-  /// a bitmap for indicating each container has a payload.
+  /// @brief A bitmap for indicating each container has a payload.
   uint8_t payload_flags_[GetFlagBytes(k256)]{};
 
-  /// a container region.
+  /// @brief A container region.
   Container containers_[k256]{};
 };
 

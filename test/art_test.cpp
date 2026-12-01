@@ -125,8 +125,8 @@ class ArtFixture : public testing::Test
    *##########################################################################*/
 
   /**
-   * @param val a seed value.
-   * @return a payload created from a given value.
+   * @param val A seed value.
+   * @return A payload created from a given value.
    */
   static auto
   MakePayload(             //
@@ -141,9 +141,9 @@ class ArtFixture : public testing::Test
   }
 
   /**
-   * @param len the length of a key.
-   * @param c a character to be repeated.
-   * @return a key that consists of a given character.
+   * @param len The length of a key.
+   * @param c A character to be repeated.
+   * @return A key that consists of a given character.
    */
   static auto
   MakeKey(  //
@@ -156,9 +156,9 @@ class ArtFixture : public testing::Test
   }
 
   /**
-   * @param key a variable-length key.
-   * @param closed a flag for indicating a closed interval.
-   * @return a scan key.
+   * @param key A variable-length key.
+   * @param closed A flag for indicating a closed interval.
+   * @return A scan key.
    */
   static auto
   ToScanKey(  //
@@ -170,9 +170,9 @@ class ArtFixture : public testing::Test
   }
 
   /**
-   * @param key a fixed-length key.
-   * @param closed a flag for indicating a closed interval.
-   * @return a scan key.
+   * @param key A fixed-length key.
+   * @param closed A flag for indicating a closed interval.
+   * @return A scan key.
    */
   static auto
   ToScanKey(  //
@@ -186,9 +186,9 @@ class ArtFixture : public testing::Test
   /**
    * @brief Write a given key with a payload created from a given value.
    *
-   * @param index a target index.
-   * @param key a variable-length key.
-   * @param val a seed value of a payload.
+   * @param index A target index.
+   * @param key A variable-length key.
+   * @param val A seed value of a payload.
    */
   static void
   Write(  //
@@ -200,9 +200,9 @@ class ArtFixture : public testing::Test
   }
 
   /**
-   * @param index a target index.
-   * @param key a variable-length key.
-   * @return the payload of a given key if exist.
+   * @param index A target index.
+   * @param key A variable-length key.
+   * @return The payload of a given key if it exists.
    */
   static auto
   Read(  //
@@ -214,9 +214,9 @@ class ArtFixture : public testing::Test
   }
 
   /**
-   * @param index a target index.
-   * @param key a variable-length key.
-   * @return the deleted payload if exist.
+   * @param index A target index.
+   * @param key A variable-length key.
+   * @return The deleted payload if it exists.
    */
   static auto
   Delete(  //
@@ -228,10 +228,10 @@ class ArtFixture : public testing::Test
   }
 
   /**
-   * @param index a target index.
-   * @param begin_key a begin key if exist.
-   * @param end_key an end key if exist.
-   * @return all the records in a given range.
+   * @param index A target index.
+   * @param begin_key A begin key if it exists.
+   * @param end_key An end key if it exists.
+   * @return All the records in a given range.
    */
   static auto
   ScanAll(  //
@@ -248,10 +248,10 @@ class ArtFixture : public testing::Test
   }
 
   /**
-   * @param index a target index.
-   * @param begin_key a begin key if exist.
-   * @param end_key an end key if exist.
-   * @return all the records in a given range.
+   * @param index A target index.
+   * @param begin_key A begin key if it exists.
+   * @param end_key An end key if it exists.
+   * @return All the records in a given range.
    */
   static auto
   ScanAll(  //
@@ -268,8 +268,8 @@ class ArtFixture : public testing::Test
   }
 
   /**
-   * @param expected expected key/value pairs.
-   * @return expected records with payloads.
+   * @param expected Expected key/value pairs.
+   * @return Expected records with payloads.
    */
   static auto
   ToRecords(                                            //
@@ -284,8 +284,8 @@ class ArtFixture : public testing::Test
   }
 
   /**
-   * @param cap the capacity of a node.
-   * @return partial keys that fill a node with a given capacity and include
+   * @param cap The capacity of a node.
+   * @return Partial keys that fill a node with a given capacity and include
    * both 0x00 and 0xFF.
    */
   static auto
@@ -718,9 +718,9 @@ class VarPayloadFixture : public testing::Test
    *##########################################################################*/
 
   /**
-   * @param len the length of a payload.
-   * @param seed a seed value for payload contents.
-   * @return a payload with a given length.
+   * @param len The length of a payload.
+   * @param seed A seed value for payload contents.
+   * @return A payload with a given length.
    */
   static auto
   MakePayload(  //
@@ -738,8 +738,8 @@ class VarPayloadFixture : public testing::Test
   /**
    * @brief Write a given payload.
    *
-   * @param key a target key.
-   * @param payload a target payload.
+   * @param key A target key.
+   * @param payload A target payload.
    */
   void
   Write(  //
@@ -750,8 +750,8 @@ class VarPayloadFixture : public testing::Test
   }
 
   /**
-   * @param key a target key.
-   * @return the payload of a given key if exist.
+   * @param key A target key.
+   * @return The payload of a given key if it exists.
    */
   auto
   Read(                 //
@@ -766,12 +766,12 @@ class VarPayloadFixture : public testing::Test
   /**
    * @brief Concatenate a current payload and a delta.
    *
-   * @param old_pay a current payload.
-   * @param old_len the length of the current payload.
-   * @param delta a delta to be appended.
-   * @param delta_len the length of the delta.
-   * @param out_pay a buffer for a merged payload.
-   * @return the length of the merged payload.
+   * @param old_pay A current payload.
+   * @param old_len The length of the current payload.
+   * @param delta A delta to be appended.
+   * @param delta_len The length of the delta.
+   * @param out_pay A buffer for a merged payload.
+   * @return The length of the merged payload.
    */
   static auto
   AppendMerger(  //

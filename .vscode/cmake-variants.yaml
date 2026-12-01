@@ -24,7 +24,7 @@ buildType:
         DBGROUP_TEST_OVERRIDE_MIMALLOC: ON
         DBGROUP_TEST_SANITIZER: none
 
-defaltSettings:
+defaultSettings:
   default: default
   description: "Default parameters"
   choices:

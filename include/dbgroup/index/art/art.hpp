@@ -134,9 +134,9 @@ class Art
     /**
      * @brief Construct a new iterator object.
      *
-     * @param begin_key a pair of a begin key and its openness (true=closed).
-     * @param end_key a pair of an end key and its openness (true=closed).
-     * @param root the root node of a tree.
+     * @param begin_key A pair of a begin key and its openness (true=closed).
+     * @param end_key A pair of an end key and its openness (true=closed).
+     * @param root The root node of a tree.
      */
     Iterator(  //
         const ScanKey& begin_key,
@@ -359,7 +359,7 @@ class Art
      * @brief Copy a key/value pair from the record region of a corresponding
      * node.
      *
-     * @param iter the internal iterator of a current position.
+     * @param iter The internal iterator of a current position.
      */
     void
     GetRecordFrom(  //
@@ -377,8 +377,8 @@ class Art
      *########################################################################*/
 
     /**
-     * @retval a negative value if the iterator does not reach the end key.
-     * @retval a positive value if the iterator has exceeded the end key.
+     * @retval A negative value if the iterator does not reach the end key.
+     * @retval A positive value if the iterator has exceeded the end key.
      * @retval zero if the iterator partially/completely matches the end key.
      */
     [[nodiscard]]
@@ -402,9 +402,9 @@ class Art
      * Note that this function assumes that a search key is copied in `key_`
      * before calling this function.
      *
-     * @param node a root node for searching.
-     * @param key_len the length of a search key.
-     * @param closed a flag for indicating the begin position is
+     * @param node A root node for searching.
+     * @param key_len The length of a search key.
+     * @param closed A flag for indicating the begin position is
      * closed-interval.
      */
     void
@@ -487,7 +487,7 @@ class Art
             stack_.emplace_back(std::move(iter));
             continue;
           }
-          // the prefix is the same with the end key, so we can ignore a current node in scanning
+          // the prefix is the same as the end key, so we can ignore a current node in scanning
         }
       } else {
         // all the traversed nodes are in the scan range
@@ -499,28 +499,28 @@ class Art
      * Internal member variables
      *########################################################################*/
 
-    /// the stack of iterators for each level.
+    /// @brief The stack of iterators for each level.
     IterStack_t stack_{};
 
-    /// a copy of the record in a current position.
+    /// @brief A copy of the record in a current position.
     Record_t record_{};
 
-    /// the offset value of a current position.
+    /// @brief The offset value of a current position.
     int64_t offset_{0};
 
-    /// the length of the end key if exist.
+    /// @brief The length of the end key if it exists.
     int64_t end_key_len_{0};
 
-    /// a flag for indicating this scanning has the end key.
+    /// @brief A flag for indicating this scanning has the end key.
     bool has_end_key_{false};
 
-    /// a flag for indicating the end position is closed-interval.
+    /// @brief A flag for indicating the end position is closed-interval.
     bool end_is_closed_{false};
 
-    /// the actual key data of a current position.
+    /// @brief The actual key data of a current position.
     uint8_t key_[kMaxKeySize]{};
 
-    /// the actual key data of the end key.
+    /// @brief The actual key data of the end key.
     uint8_t end_key_[kMaxKeySize]{};
   };
 
@@ -649,7 +649,7 @@ class Art
       const auto partial_key = binary_key[offset];
       auto record = node->SearchRecord(partial_key);
       if (!record) {
-        // there is no the same key, so insert a new record
+        // the key does not exist, so insert a new record
         if (!node->HasCapacity()) {
           // the node is full, so swap to a new node with more capacity
           node = ExpandNode(stack, binary_key);
@@ -712,7 +712,7 @@ class Art
       const auto partial_key = binary_key[offset];
       auto record = node->SearchRecord(partial_key);
       if (!record) {
-        // there is no the same key, so insert a new record
+        // the key does not exist, so insert a new record
         if (!node->HasCapacity()) {
           // the node is full, so swap to a new node with more capacity
           node = ExpandNode(stack, binary_key);
@@ -777,7 +777,7 @@ class Art
       // a node may have a payload in its record region
       const auto partial_key = binary_key[offset];
       auto record = node->SearchRecord(partial_key);
-      if (!record) return false;  // there is no the same key
+      if (!record) return false;  // the key does not exist
 
       // there is a duplicate key, so check it is a child node
       if (!record.HasChild()) {
@@ -823,7 +823,7 @@ class Art
       // a node may have a payload in its record region
       const auto partial_key = binary_key[offset];
       auto record = node->SearchRecord(partial_key);
-      if (!record) return false;  // there is no the same key
+      if (!record) return false;  // the key does not exist
 
       // there is a duplicate key, so check existence
       if (CopyPayload(record, old)) {
@@ -902,8 +902,8 @@ class Art
   /**
    * @brief Check whether given scan keys have valid lengths.
    *
-   * @param begin_key A begin key of a range scan (if exist).
-   * @param end_key An end key of a range scan (if exist).
+   * @param begin_key A begin key of a range scan (if it exists).
+   * @param end_key An end key of a range scan (if it exists).
    * @throws std::invalid_argument if the length of a given key is invalid.
    */
   static void
@@ -981,7 +981,7 @@ class Art
   /**
    * @brief Delete child nodes recursively.
    *
-   * @param node a root node to be deleted.
+   * @param node A root node to be deleted.
    */
   static void
   DeleteChildren(  //
@@ -1004,9 +1004,9 @@ class Art
   /**
    * @brief Expand a given node to the upper capacity.
    *
-   * @param stack a stack of traversed nodes.
-   * @param key a binary key.
-   * @return an expanded node.
+   * @param stack A stack of traversed nodes.
+   * @param key A binary key.
+   * @return An expanded node.
    */
   auto
   ExpandNode(  //
@@ -1036,15 +1036,15 @@ class Art
   /**
    * @brief Shrink a given node to the lower capacity.
    *
-   * @param stack a stack of traversed nodes.
-   * @param key a binary key.
+   * @param stack A stack of traversed nodes.
+   * @param key A binary key.
    */
   void
   ShrinkNode(  //
       Stack_t& stack,
       const uint8_t* key)
   {
-    // create a shrinked node
+    // create a shrunk node
     auto* node = stack.back().first;
     auto* new_node = node->Shrink();
 
@@ -1053,7 +1053,7 @@ class Art
     if (stack.empty()) {
       if (!new_node) return;  // keep a root node even if it is empty
 
-      // the root node has been shrinked
+      // the root node has been shrunk
       root_ = new_node;
     } else {
       // update the parent node
@@ -1081,10 +1081,10 @@ class Art
   /**
    * @brief Create and insert new nodes for a given key/payload pair.
    *
-   * @param stack a stack of traversed nodes.
-   * @param key a binary key.
-   * @param key_len the length of a key.
-   * @param payload a payload record to be inserted (moved into a new node).
+   * @param stack A stack of traversed nodes.
+   * @param key A binary key.
+   * @param key_len The length of a key.
+   * @param payload A payload record to be inserted (moved into a new node).
    */
   void
   InsertNewNodes(  //
@@ -1096,7 +1096,7 @@ class Art
     auto [node, offset] = stack.back();
     if (!node) {
       // the current node has the same prefix
-      // create new nodes and insert it to the current node
+      // create new nodes and insert them into the current node
       const auto partial_key = key[offset++];
       auto* new_node = Node4_t::CreateNodes(key, key_len, offset, payload);
       stack.pop_back();           // remove a dummy element
@@ -1117,7 +1117,7 @@ class Art
         return;
       }
 
-      // there is no the same key, so insert a new record
+      // the key does not exist, so insert a new record
       if (!node->HasCapacity()) {
         // the node is full, so swap to a new node with more capacity
         node = ExpandNode(stack, key);
@@ -1165,9 +1165,9 @@ class Art
    * returned stack will contain only nodes with the same prefix as the given
    * key.
    *
-   * @param key a binary key.
-   * @param key_len the length of a key.
-   * @return a stack of traversed nodes with its offset.
+   * @param key A binary key.
+   * @param key_len The length of a key.
+   * @return A stack of traversed nodes with its offset.
    */
   auto
   SearchTargetNode(  //
@@ -1181,9 +1181,9 @@ class Art
     int64_t offset = 0;
     stack.emplace_back(node, offset);
 
-    while (node->HasSamePrifixWith(key, key_len, offset)) {
+    while (node->HasSamePrefixWith(key, key_len, offset)) {
       if (offset + 1 >= key_len) {
-        // reach the leaf node for a give key
+        // reach the leaf node for a given key
         stack.back().second = offset;
         break;
       }

@@ -121,7 +121,7 @@ NodeHeader<Payload>::Delete(  //
  * This class holds the iterator of the actual node type in its internal buffer,
  * and casts the buffer by the type tag of the node to dispatch operations.
  *
- * @tparam Payload a payload class to be retained.
+ * @tparam Payload A payload class to be retained.
  */
 template <class Payload>
 class NodeIterator
@@ -145,7 +145,7 @@ class NodeIterator
   /**
    * @brief Create an empty (indicating a header position) iterator.
    *
-   * @param node a node to be scanned.
+   * @param node A node to be scanned.
    */
   explicit NodeIterator(  //
       Node_t* node)
@@ -157,8 +157,8 @@ class NodeIterator
   /**
    * @brief Create a new iterator.
    *
-   * @param node a node to be scanned.
-   * @param pos an initial position of this iterator.
+   * @param node A node to be scanned.
+   * @param pos An initial position of this iterator.
    */
   NodeIterator(  //
       Node_t* node,
@@ -171,9 +171,9 @@ class NodeIterator
   /**
    * @brief Create a new iterator.
    *
-   * @param node a node to be scanned.
-   * @param partial_key a search key for indicating a begin position.
-   * @param closed a flag for indicating a closed-interval.
+   * @param node A node to be scanned.
+   * @param partial_key A search key for indicating a begin position.
+   * @param closed A flag for indicating a closed-interval.
    */
   NodeIterator(  //
       Node_t* node,
@@ -229,8 +229,8 @@ class NodeIterator
   }
 
   /**
-   * @retval 1st: a partial key of a current position.
-   * @retval 2nd: a copy of a corresponding record.
+   * @retval 1st: A partial key of a current position.
+   * @retval 2nd: A copy of a corresponding record.
    */
   auto
   operator*() const  //
@@ -244,7 +244,7 @@ class NodeIterator
    *##########################################################################*/
 
   /**
-   * @return a node to be scanned.
+   * @return A node to be scanned.
    */
   [[nodiscard]]
   constexpr auto
@@ -298,10 +298,10 @@ class NodeIterator
   /**
    * @brief Construct the iterator of a given node type in the internal buffer.
    *
-   * @tparam Node a class of nodes to be scanned.
-   * @tparam Args classes of arguments for the iterator's constructor.
-   * @param node a node for specifying its type.
-   * @param args arguments for the iterator's constructor.
+   * @tparam Node A class of nodes to be scanned.
+   * @tparam Args Classes of arguments for the iterator's constructor.
+   * @param node A node for specifying its type.
+   * @param args Arguments for the iterator's constructor.
    */
   template <class Node, class... Args>
   void
@@ -313,9 +313,9 @@ class NodeIterator
   }
 
   /**
-   * @tparam Node a class of nodes to be scanned.
-   * @param node a node for specifying its type.
-   * @return the iterator of a given node type in the internal buffer.
+   * @tparam Node A class of nodes to be scanned.
+   * @param node A node for specifying its type.
+   * @return The iterator of a given node type in the internal buffer.
    */
   template <class Node>
   auto
@@ -327,9 +327,9 @@ class NodeIterator
   }
 
   /**
-   * @tparam Node a class of nodes to be scanned.
-   * @param node a node for specifying its type.
-   * @return the iterator of a given node type in the internal buffer.
+   * @tparam Node A class of nodes to be scanned.
+   * @param node A node for specifying its type.
+   * @return The iterator of a given node type in the internal buffer.
    */
   template <class Node>
   auto
@@ -354,10 +354,10 @@ class NodeIterator
    * Internal member variables
    *##########################################################################*/
 
-  /// a node to be scanned.
+  /// @brief A node to be scanned.
   Node_t* node_{};
 
-  /// a buffer for retaining the iterator of an actual node type.
+  /// @brief A buffer for retaining the iterator of an actual node type.
   alignas(kBufAlign) std::byte buf_[kBufSize];
 };
 

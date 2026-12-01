@@ -63,8 +63,8 @@ enum BorderConstants : size_t {
 constexpr size_t kFlagNumPerByte = 8;
 
 /**
- * @param rec_num the number of records in a node.
- * @return the number of bytes for a bitmap of payload flags.
+ * @param rec_num The number of records in a node.
+ * @return The number of bytes for a bitmap of payload flags.
  */
 constexpr auto
 GetFlagBytes(              //
@@ -75,8 +75,8 @@ GetFlagBytes(              //
 }
 
 /**
- * @param flags a bitmap of payload flags.
- * @param pos the position of a word.
+ * @param flags A bitmap of payload flags.
+ * @param pos The position of a word.
  * @retval true if the word is a payload.
  * @retval false otherwise.
  */
@@ -99,10 +99,10 @@ HasPayloadAt(  //
  *
  */
 struct CompressedKey {
-  /// the length of this prefix.
+  /// @brief The length of this prefix.
   uint8_t length{0};
 
-  /// an actual prefix data.
+  /// @brief An actual prefix data.
   uint8_t key[kMaxPrefixLen]{};
 };
 
