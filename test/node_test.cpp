@@ -149,16 +149,16 @@ class NodeFixture : public testing::Test
 
     // read the filled records
     for (size_t i = 0; i < filled_num; ++i) {
-      auto* container = base_node->SearchContainer(i);
-      ASSERT_NE(container, nullptr);
+      auto record = base_node->SearchRecord(i);
+      ASSERT_TRUE(record);
       if (i < base_num) {
         // check updated child pointers
-        EXPECT_TRUE(container->HasChild());
-        EXPECT_EQ(container->GetChild(), node);
+        EXPECT_TRUE(record.HasChild());
+        EXPECT_EQ(record.GetChild(), node);
       } else {
         // check inserted payloads
-        EXPECT_TRUE(container->HasPayload());
-        const auto& payload = container->GetPayload();
+        EXPECT_TRUE(record.HasPayload());
+        const auto& payload = record.GetPayload();
         EXPECT_EQ(payload, i);
       }
     }
@@ -173,14 +173,14 @@ class NodeFixture : public testing::Test
       EXPECT_EQ(node_->GetPrefixLength(), 0);
       EXPECT_FALSE(node_->GetPayload());
       auto count = 0UL;
-      for (auto [key, container] : *expanded_node) {
+      for (auto [key, record] : *expanded_node) {
         EXPECT_EQ(key, count);
         if (count < base_num) {
-          EXPECT_TRUE(container.HasChild());      // NOLINT
-          EXPECT_EQ(container.GetChild(), node);  // NOLINT
+          EXPECT_TRUE(record.HasChild());
+          EXPECT_EQ(record.GetChild(), node);
         } else {
-          EXPECT_TRUE(container.HasPayload());           // NOLINT
-          const auto& payload = container.GetPayload();  // NOLINT
+          EXPECT_TRUE(record.HasPayload());
+          const auto& payload = record.GetPayload();
           EXPECT_EQ(payload, count);
         }
         ++count;
@@ -207,11 +207,11 @@ class NodeFixture : public testing::Test
 
     // get the child (second) node
     auto* node_4 = static_cast<Node4_t*>(node);
-    auto* container = node_4->SearchContainer(str_key[7]);
-    EXPECT_TRUE(container->HasChild());
+    auto record = node_4->SearchRecord(str_key[7]);
+    EXPECT_TRUE(record.HasChild());
 
     // check the second node's header
-    auto* child = container->GetChild();
+    auto* child = record.GetChild();
     EXPECT_EQ(child->GetNodeType(), kNode4);
     EXPECT_EQ(child->GetRecordCount(), 1);
     EXPECT_EQ(child->GetPrefixLength(), 7);
@@ -219,9 +219,9 @@ class NodeFixture : public testing::Test
 
     // check the embedded payload
     node_4 = static_cast<Node4_t*>(child);
-    container = node_4->SearchContainer(str_key[15]);
-    EXPECT_TRUE(container->HasPayload());
-    const auto& out_payload = container->GetPayload();
+    record = node_4->SearchRecord(str_key[15]);
+    EXPECT_TRUE(record.HasPayload());
+    const auto& out_payload = record.GetPayload();
     EXPECT_EQ(out_payload, payload);
 
     Node_t::Delete(node);

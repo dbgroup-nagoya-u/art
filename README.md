@@ -79,6 +79,6 @@ We provide the same read/write APIs for the implemented indexes. See [here](http
 - `::dbgroup::index::art::Art` provides the standard APIs, which output payloads via `PayloadBuf`.
 - `::dbgroup::index::art::ArtFixLen` provides the APIs returning `std::optional`.
 
-Note that this implementation is not thread-safe. Pointer keys (e.g., `char *`) are treated as variable-length binary keys, and payloads must have fixed lengths of eight bytes.
+Note that this implementation is not thread-safe. Pointer keys (e.g., `char *`) are treated as variable-length binary keys, and payloads must have fixed lengths. Payloads of at most eight bytes are embedded into nodes, and longer ones are allocated separately.
 
 [^1]: [V. Leis, A. Kemper, and T. Neumann, "The adaptive radix tree: ARTful indexing for main-memory databases," In Proc. ICDE, pp.38-49, 2013.](https://db.in.tum.de/~leis/papers/ART.pdf)

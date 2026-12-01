@@ -66,6 +66,41 @@ enum BorderConstants : size_t {
 };
 
 /*############################################################################*
+ * Global constants and utilities for payload flags
+ *############################################################################*/
+
+/// @brief The number of payload flags in each byte of bitmaps.
+constexpr size_t kFlagNumPerByte = 8;
+
+/**
+ * @param rec_num the number of records in a node.
+ * @return the number of bytes for a bitmap of payload flags.
+ */
+constexpr auto
+GetFlagBytes(              //
+    const size_t rec_num)  //
+    -> size_t
+{
+  return (rec_num + kFlagNumPerByte - 1) / kFlagNumPerByte;
+}
+
+/**
+ * @param flags a bitmap of payload flags.
+ * @param pos the position of a word.
+ * @retval true if the word is a payload.
+ * @retval false otherwise.
+ */
+constexpr auto
+HasPayloadAt(  //
+    const uint8_t* flags,
+    const size_t pos)  //
+    -> bool
+{
+  const auto flag_byte = static_cast<uint32_t>(flags[pos / kFlagNumPerByte]);
+  return ((flag_byte >> (pos % kFlagNumPerByte)) & 1U) != 0;
+}
+
+/*############################################################################*
  * Global classes
  *############################################################################*/
 

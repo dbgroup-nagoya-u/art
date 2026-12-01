@@ -27,7 +27,6 @@
 // local sources
 #include "dbgroup/index/art/component/common.hpp"
 #include "dbgroup/index/art/component/node_header.hpp"
-#include "dbgroup/index/art/component/payload_container.hpp"
 
 namespace dbgroup::index::art::component
 {
@@ -51,8 +50,10 @@ class Node48 : public NodeHeader<Payload>
    * Type aliases
    *##########################################################################*/
 
-  using Container = PayloadContainer<Payload>;
   using Node = NodeHeader<Payload>;
+  using Container = typename Node::Container;
+  using Record_t = typename Node::Record;
+  using RecordRef_t = typename Node::RecordRef;
   using Node16_t = Node16<Payload>;
   using Node256_t = Node256<Payload>;
 
@@ -163,13 +164,13 @@ class Node48 : public NodeHeader<Payload>
 
     /**
      * @retval 1st: a partial key of a current position.
-     * @retval 2nd: a corresponding payload container.
+     * @retval 2nd: a copy of a corresponding record.
      */
     constexpr auto
     operator*() const  //
-        -> std::pair<uint8_t, Container>
+        -> std::pair<uint8_t, Record_t>
     {
-      return {pos_, node_->containers_[node_->indexes_[pos_]]};
+      return {pos_, node_->GetRecord(node_->indexes_[pos_])};
     }
 
     /*########################################################################*
@@ -189,7 +190,8 @@ class Node48 : public NodeHeader<Payload>
     }
 
     /**
-     * @retval true if this iterator reaches the end position of a corresponding node.
+     * @retval true if this iterator reaches the end position of a corresponding
+     * node.
      * @retval false otherwise.
      */
     [[nodiscard]]
@@ -216,7 +218,7 @@ class Node48 : public NodeHeader<Payload>
     {
       for (; pos_ < static_cast<int64_t>(k256); ++pos_) {
         const auto idx = node_->indexes_[pos_];
-        if (idx >= 0 && !node_->containers_[idx].IsEmpty()) break;
+        if (idx >= 0 && !node_->GetRecord(idx).IsEmpty()) break;
       }
     }
 
@@ -300,16 +302,16 @@ class Node48 : public NodeHeader<Payload>
    * @brief Search records by using a given key.
    *
    * @param partial_key a search key.
-   * @retval a container address if this node includes the given key.
-   * @retval nullptr otherwise.
+   * @retval a reference to a record if this node includes the given key.
+   * @retval a null reference otherwise.
    */
   auto
-  SearchContainer(                //
+  SearchRecord(                   //
       const uint8_t partial_key)  //
-      -> Container*
+      -> RecordRef_t
   {
     const auto idx = indexes_[partial_key];
-    return (idx < 0) ? nullptr : &(containers_[idx]);
+    return (idx < 0) ? RecordRef_t{} : GetRecordRef(idx);
   }
 
   /**
@@ -330,7 +332,7 @@ class Node48 : public NodeHeader<Payload>
 
     const auto rec_count = GetRecordCount();
     indexes_[key] = rec_count;
-    containers_[rec_count] = Container{payload};
+    GetRecordRef(rec_count).Store(payload);
     AddRecordCount();
   }
 
@@ -346,14 +348,14 @@ class Node48 : public NodeHeader<Payload>
       Node* child)
   {
     const auto idx = indexes_[key];
-    containers_[idx] = Container{child};
+    GetRecordRef(idx).SetChild(child);
   }
 
   /**
    * @brief Create an iterator based on a search key.
    *
-   * Note that if a target node does not have a search key, the position of an iterator
-   * moves to the next record.
+   * Note that if a target node does not have a search key, the position of an
+   * iterator moves to the next record.
    *
    * @param partial_key a search key.
    * @param closed a flag for indicating closed-interval.
@@ -402,11 +404,44 @@ class Node48 : public NodeHeader<Payload>
 
  private:
   /*##########################################################################*
+   * Internal utilities
+   *##########################################################################*/
+
+  /**
+   * @param pos the position of a record.
+   * @return a copy of the record.
+   */
+  [[nodiscard]]
+  auto
+  GetRecord(                   //
+      const size_t pos) const  //
+      -> Record_t
+  {
+    return Record_t{containers_[pos], HasPayloadAt(payload_flags_, pos)};
+  }
+
+  /**
+   * @param pos the position of a record.
+   * @return a reference to the record.
+   */
+  [[nodiscard]]
+  auto
+  GetRecordRef(          //
+      const size_t pos)  //
+      -> RecordRef_t
+  {
+    return RecordRef_t{&(containers_[pos]), payload_flags_, pos};
+  }
+
+  /*##########################################################################*
    * Internal member variables
    *##########################################################################*/
 
   /// a key region.
   int8_t indexes_[k256]{};
+
+  /// a bitmap for indicating each container has a payload.
+  uint8_t payload_flags_[GetFlagBytes(k48)]{};
 
   /// a container region.
   Container containers_[k48]{};

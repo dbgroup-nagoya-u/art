@@ -22,10 +22,11 @@
 #include <cstdint>
 #include <cstring>
 #include <optional>
+#include <type_traits>
 
 // local sources
 #include "dbgroup/index/art/component/common.hpp"
-#include "dbgroup/index/art/component/payload_container.hpp"
+#include "dbgroup/index/art/utility.hpp"
 
 namespace dbgroup::index::art::component
 {
@@ -43,10 +44,530 @@ class NodeHeader
 {
  public:
   /*##########################################################################*
-   * Type aliases
+   * Public internal classes
    *##########################################################################*/
 
-  using Container = PayloadContainer<Payload>;
+  /**
+   * @brief A class for representing a word that contains a node pointer or a
+   * payload.
+   *
+   * If a payload class is inlinable (see `IsInlinable`), this class embeds a
+   * payload into its word. Otherwise, this class allocates a memory block for a
+   * payload and retains its address.
+   *
+   * @note This class does not know whether its word is a node pointer or a
+   * payload. Each node maintains flags for distinguishing them, and `Record`
+   * and `RecordRef` combine a word with its flag.
+   */
+  class Container
+  {
+   public:
+    /*########################################################################*
+     * Public getters
+     *########################################################################*/
+
+    /**
+     * @retval true if this word is zero (i.e., an empty record or a null
+     * child).
+     * @retval false otherwise.
+     */
+    [[nodiscard]]
+    constexpr auto
+    IsNull() const  //
+        -> bool
+    {
+      return word_ == 0;
+    }
+
+    /**
+     * @return the node pointer in this word.
+     */
+    [[nodiscard]]
+    auto
+    GetChild() const  //
+        -> NodeHeader*
+    {
+      return reinterpret_cast<NodeHeader*>(word_);
+    }
+
+    /**
+     * @return the payload represented by this word.
+     */
+    [[nodiscard]]
+    auto
+    GetPayload() const  //
+        -> Payload
+    {
+      Payload payload{};
+      if constexpr (kIsInline) {
+        std::memcpy(&payload, &word_, sizeof(Payload));
+      } else {
+        std::memcpy(&payload, reinterpret_cast<const void*>(word_), sizeof(Payload));
+      }
+      return payload;
+    }
+
+    /*########################################################################*
+     * Public setters
+     *########################################################################*/
+
+    /**
+     * @brief Store a given node pointer into this word.
+     *
+     * @param child a node pointer to be stored.
+     */
+    void
+    SetChild(  //
+        const NodeHeader* child)
+    {
+      word_ = reinterpret_cast<uint64_t>(child);
+    }
+
+    /**
+     * @brief Store a new payload into this word.
+     *
+     * If payloads cannot be inlined, this function allocates a memory block.
+     *
+     * @param payload a payload to be stored.
+     */
+    void
+    InitPayload(  //
+        const Payload& payload)
+    {
+      if constexpr (kIsInline) {
+        word_ = 0;
+        std::memcpy(&word_, &payload, sizeof(Payload));
+      } else {
+        word_ = reinterpret_cast<uint64_t>(new Payload{payload});
+      }
+    }
+
+    /**
+     * @brief Overwrite the payload in this word.
+     *
+     * If payloads cannot be inlined, this function reuses an allocated block.
+     *
+     * @param payload a payload to be stored.
+     */
+    void
+    UpdatePayload(  //
+        const Payload& payload)
+    {
+      if constexpr (kIsInline) {
+        std::memcpy(&word_, &payload, sizeof(Payload));
+      } else {
+        std::memcpy(reinterpret_cast<void*>(word_), &payload, sizeof(Payload));
+      }
+    }
+
+    /**
+     * @brief Release the payload in this word and clear the word.
+     *
+     */
+    void
+    ReleasePayload()
+    {
+      if constexpr (!kIsInline) {
+        delete reinterpret_cast<Payload*>(word_);
+      }
+      word_ = 0;
+    }
+
+    /**
+     * @brief Clear this word without releasing a payload.
+     *
+     */
+    constexpr void
+    Clear()
+    {
+      word_ = 0;
+    }
+
+   private:
+    /*########################################################################*
+     * Internal constants
+     *########################################################################*/
+
+    /// @brief A flag for indicating payloads are embedded into words.
+    static constexpr bool kIsInline = IsInlinable<Payload>();
+
+    /*########################################################################*
+     * Internal member variables
+     *########################################################################*/
+
+    /// @brief An inlined payload, the address of a payload block, or a node
+    /// pointer.
+    uint64_t word_{};
+  };
+
+  /**
+   * @brief A class for representing a copy of a record (i.e., a word and its
+   * flag).
+   */
+  class Record
+  {
+   public:
+    /*########################################################################*
+     * Public constructors and assignment operators
+     *########################################################################*/
+
+    /**
+     * @brief Create an empty record.
+     *
+     */
+    constexpr Record() = default;
+
+    /**
+     * @brief Create a copy of a record.
+     *
+     * @param container a word in a node.
+     * @param has_payload a flag for indicating the word is a payload.
+     */
+    constexpr Record(  //
+        const Container& container,
+        const bool has_payload)
+        : container_{container}
+        , has_payload_{has_payload}
+    {
+    }
+
+    /*########################################################################*
+     * Public getters
+     *########################################################################*/
+
+    /**
+     * @retval true if this record does not have any values.
+     * @retval false otherwise.
+     */
+    [[nodiscard]]
+    constexpr auto
+    IsEmpty() const  //
+        -> bool
+    {
+      return !has_payload_ && container_.IsNull();
+    }
+
+    /**
+     * @retval true if this record contains a node pointer.
+     * @retval false otherwise.
+     */
+    [[nodiscard]]
+    constexpr auto
+    HasChild() const  //
+        -> bool
+    {
+      return !has_payload_ && !container_.IsNull();
+    }
+
+    /**
+     * @retval true if this record contains a payload.
+     * @retval false otherwise.
+     */
+    [[nodiscard]]
+    constexpr auto
+    HasPayload() const  //
+        -> bool
+    {
+      return has_payload_;
+    }
+
+    /**
+     * @return the node pointer in this record.
+     */
+    [[nodiscard]]
+    auto
+    GetChild() const  //
+        -> NodeHeader*
+    {
+      return container_.GetChild();
+    }
+
+    /**
+     * @retval a payload if this record contains it.
+     * @retval std::nullopt otherwise.
+     */
+    [[nodiscard]]
+    auto
+    GetPayload() const  //
+        -> std::optional<Payload>
+    {
+      if (!has_payload_) return std::nullopt;
+      return container_.GetPayload();
+    }
+
+    /**
+     * @return the word in this record.
+     */
+    [[nodiscard]]
+    constexpr auto
+    GetContainer() const  //
+        -> const Container&
+    {
+      return container_;
+    }
+
+    /*########################################################################*
+     * Public utilities
+     *########################################################################*/
+
+    /**
+     * @brief Release the payload referred by this record if exist.
+     *
+     * Note that this function is used to destruct a tree, so the original
+     * record in a node is not modified.
+     */
+    void
+    ReleasePayload()
+    {
+      if (!has_payload_) return;
+      container_.ReleasePayload();
+      has_payload_ = false;
+    }
+
+   private:
+    /*########################################################################*
+     * Internal member variables
+     *########################################################################*/
+
+    /// @brief A copied word.
+    Container container_{};
+
+    /// @brief A flag for indicating the word is a payload.
+    bool has_payload_{};
+  };
+
+  /**
+   * @brief A class for referring to a record (i.e., a word and its flag) in a
+   * node.
+   */
+  class RecordRef
+  {
+   public:
+    /*########################################################################*
+     * Public constructors and assignment operators
+     *########################################################################*/
+
+    /**
+     * @brief Create a null reference (i.e., the record does not exist).
+     *
+     */
+    constexpr RecordRef() = default;
+
+    /**
+     * @brief Create a reference to a record in a node.
+     *
+     * @param container a word in a node.
+     * @param flags a bitmap for indicating each word is a payload.
+     * @param pos the position of the word.
+     */
+    constexpr RecordRef(  //
+        Container* container,
+        uint8_t* flags,
+        const size_t pos)
+        : container_{container}
+        , flag_{&(flags[pos / kFlagNumPerByte])}
+        , mask_{MaskAt(pos)}
+    {
+    }
+
+    /*########################################################################*
+     * Public operators
+     *########################################################################*/
+
+    /**
+     * @retval true if this reference refers to a record.
+     * @retval false otherwise.
+     */
+    [[nodiscard]]
+    constexpr explicit
+    operator bool() const
+    {
+      return container_;
+    }
+
+    /*########################################################################*
+     * Public getters
+     *########################################################################*/
+
+    /**
+     * @return a copy of the record.
+     */
+    [[nodiscard]]
+    constexpr auto
+    Load() const  //
+        -> Record
+    {
+      return Record{*container_, HasPayload()};
+    }
+
+    /**
+     * @retval true if the record contains a node pointer.
+     * @retval false otherwise.
+     */
+    [[nodiscard]]
+    constexpr auto
+    HasChild() const  //
+        -> bool
+    {
+      return !HasPayload() && !container_->IsNull();
+    }
+
+    /**
+     * @retval true if the record contains a payload.
+     * @retval false otherwise.
+     */
+    [[nodiscard]]
+    constexpr auto
+    HasPayload() const  //
+        -> bool
+    {
+      return (*flag_ & mask_) != 0;
+    }
+
+    /**
+     * @return the node pointer in the record.
+     */
+    [[nodiscard]]
+    auto
+    GetChild() const  //
+        -> NodeHeader*
+    {
+      return container_->GetChild();
+    }
+
+    /**
+     * @retval a payload if the record contains it.
+     * @retval std::nullopt otherwise.
+     */
+    [[nodiscard]]
+    auto
+    GetPayload() const  //
+        -> std::optional<Payload>
+    {
+      return Load().GetPayload();
+    }
+
+    /*########################################################################*
+     * Public setters
+     *########################################################################*/
+
+    /**
+     * @brief Set a given payload into the record.
+     *
+     * Note that the record must not contain a node pointer.
+     *
+     * @param payload a payload to be stored.
+     */
+    void
+    SetPayload(  //
+        const Payload& payload)
+    {
+      if (HasPayload()) {
+        container_->UpdatePayload(payload);
+      } else {
+        container_->InitPayload(payload);
+        *flag_ |= mask_;
+      }
+    }
+
+    /**
+     * @brief Set a given node pointer into the record.
+     *
+     * If the record contains a payload, this function releases it.
+     *
+     * @param child a node pointer to be stored (nullptr clears the record).
+     */
+    void
+    SetChild(  //
+        const NodeHeader* child)
+    {
+      if (HasPayload()) {
+        container_->ReleasePayload();
+        *flag_ &= ~mask_;
+      }
+      container_->SetChild(child);
+    }
+
+    /**
+     * @brief Move a given record into the record.
+     *
+     * Note that the record must be empty, and the ownership of a payload is
+     * transferred from the given record.
+     *
+     * @param record a record to be moved.
+     */
+    void
+    Move(  //
+        const Record& record)
+    {
+      *container_ = record.GetContainer();
+      if (record.HasPayload()) {
+        *flag_ |= mask_;
+      } else {
+        *flag_ &= ~mask_;
+      }
+    }
+
+    /**
+     * @brief Store a payload, a node pointer, or a record into the record.
+     *
+     * @tparam T a class of values (Payload, NodeHeader *, or Record).
+     * @param value a value to be stored.
+     */
+    template <class T>
+    void
+    Store(  //
+        const T& value)
+    {
+      if constexpr (std::is_same_v<T, Record>) {
+        Move(value);
+      } else if constexpr (std::is_same_v<T, NodeHeader*>) {
+        SetChild(value);
+      } else {
+        SetPayload(value);
+      }
+    }
+
+    /**
+     * @brief Clear the record and release its payload if exist.
+     *
+     */
+    void
+    Clear()
+    {
+      SetChild(nullptr);
+    }
+
+   private:
+    /*########################################################################*
+     * Internal utilities
+     *########################################################################*/
+
+    /**
+     * @param pos the position of a word.
+     * @return a bit mask for the flag of the word.
+     */
+    static constexpr auto
+    MaskAt(                //
+        const size_t pos)  //
+        -> uint32_t
+    {
+      return 1U << (pos % kFlagNumPerByte);
+    }
+
+    /*########################################################################*
+     * Internal member variables
+     *########################################################################*/
+
+    /// @brief A word in a node.
+    Container* container_{};
+
+    /// @brief A byte that includes the flag of the word.
+    uint8_t* flag_{};
+
+    /// @brief A bit mask for the flag of the word.
+    uint32_t mask_{};
+  };
 
   /*##########################################################################*
    * Public constructors and assignment operators
@@ -79,6 +600,7 @@ class NodeHeader
       , record_count_{0}
       , deleted_count_{0}
       , level_{orig_node->level_}
+      , payload_flag_{orig_node->payload_flag_}
       , prefix_{orig_node->prefix_}
       , payload_{orig_node->payload_}
   {
@@ -164,8 +686,10 @@ class NodeHeader
   /**
    * @param key a key to be compared.
    * @param key_len the length of the given key.
-   * @retval a negative value if the compressed key is smaller than the given key.
-   * @retval a positive value if the compressed key is larger than the given key.
+   * @retval a negative value if the compressed key is smaller than the given
+   * key.
+   * @retval a positive value if the compressed key is larger than the given
+   * key.
    * @retval zero otherwise.
    */
   [[nodiscard]]
@@ -241,14 +765,14 @@ class NodeHeader
   }
 
   /**
-   * @return the embedded container in a header.
+   * @return a copy of the embedded record in a header.
    */
   [[nodiscard]]
   constexpr auto
-  GetContainer() const  //
-      -> Container
+  GetRecord() const  //
+      -> Record
   {
-    return payload_;
+    return Record{payload_, payload_flag_ != 0};
   }
 
   /**
@@ -256,11 +780,11 @@ class NodeHeader
    * @retval std::nullopt otherwise.
    */
   [[nodiscard]]
-  constexpr auto
+  auto
   GetPayload() const  //
       -> std::optional<Payload>
   {
-    return payload_.GetPayload();
+    return GetRecord().GetPayload();
   }
 
   /*##########################################################################*
@@ -296,11 +820,11 @@ class NodeHeader
    *
    * @param payload a payload to be embedded.
    */
-  constexpr void
+  void
   SetPayload(  //
-      const Payload payload)
+      const Payload& payload)
   {
-    payload_.SetPayload(payload);
+    GetPayloadRef().SetPayload(payload);
   }
 
   /**
@@ -310,12 +834,15 @@ class NodeHeader
    * @retval kSuccess if the payload has been embedded.
    * @retval kKeyExist otherwise.
    */
-  constexpr auto
-  SetPayloadIfEmpty(          //
-      const Payload payload)  //
+  auto
+  SetPayloadIfEmpty(           //
+      const Payload& payload)  //
       -> ReturnCode
   {
-    return payload_.SetPayloadIfEmpty(payload);
+    auto&& ref = GetPayloadRef();
+    if (ref.HasPayload()) return kKeyExist;
+    ref.SetPayload(payload);
+    return kSuccess;
   }
 
   /**
@@ -325,24 +852,28 @@ class NodeHeader
    * @retval kSuccess if the payload has been embedded.
    * @retval kKeyNotExist otherwise.
    */
-  constexpr auto
-  UpdatePayloadIfExist(       //
-      const Payload payload)  //
+  auto
+  UpdatePayloadIfExist(        //
+      const Payload& payload)  //
       -> ReturnCode
   {
-    return payload_.UpdatePayloadIfExist(payload);
+    auto&& ref = GetPayloadRef();
+    if (!ref.HasPayload()) return kKeyNotExist;
+    ref.SetPayload(payload);
+    return kSuccess;
   }
 
   /**
    * @retval kSuccess if the payload has been deleted.
    * @retval kKeyNotExist otherwise.
    */
-  constexpr auto
+  auto
   DeletePayloadIfExist()  //
       -> ReturnCode
   {
-    if (payload_.IsEmpty()) return kKeyNotExist;  // NOLINT
-    payload_ = Container{};
+    auto&& ref = GetPayloadRef();
+    if (!ref.HasPayload()) return kKeyNotExist;
+    ref.Clear();
     return kSuccess;
   }
 
@@ -440,12 +971,12 @@ class NodeHeader
    * @brief Search records by using a given key.
    *
    * @param partial_key a search key.
-   * @retval a container address if this node includes the given key.
-   * @retval nullptr otherwise.
+   * @retval a reference to a record if this node includes the given key.
+   * @retval a null reference otherwise.
    */
-  auto SearchContainer(     //
+  auto SearchRecord(        //
       uint8_t partial_key)  //
-      -> Container*;
+      -> RecordRef;
 
   /**
    * @brief Insert a given key and payload pair to this node.
@@ -525,6 +1056,21 @@ class NodeHeader
 
  private:
   /*##########################################################################*
+   * Internal utilities
+   *##########################################################################*/
+
+  /**
+   * @return a reference to the embedded record in a header.
+   */
+  [[nodiscard]]
+  constexpr auto
+  GetPayloadRef()  //
+      -> RecordRef
+  {
+    return RecordRef{&payload_, &payload_flag_, 0};
+  }
+
+  /*##########################################################################*
    * Internal member variables
    *##########################################################################*/
 
@@ -543,7 +1089,10 @@ class NodeHeader
   /// the level of this node in an entire tree.
   uint32_t level_ : kLevelBitNum;
 
-  uint64_t : 0;  // lock region.
+  /// a flag for indicating the header has a payload.
+  uint8_t payload_flag_{0};
+
+  uint64_t : 0;  // align the following members (a lock word will be another word).
 
   /// a compressed key.
   CompressedKey prefix_{};

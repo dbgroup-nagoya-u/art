@@ -61,11 +61,11 @@ NodeHeader<Payload>::Visit(  //
 
 template <class Payload>
 auto
-NodeHeader<Payload>::SearchContainer(  //
-    const uint8_t partial_key)         //
-    -> Container*
+NodeHeader<Payload>::SearchRecord(  //
+    const uint8_t partial_key)      //
+    -> RecordRef
 {
-  return Visit([&](auto* n) { return n->SearchContainer(partial_key); });
+  return Visit([&](auto* n) { return n->SearchRecord(partial_key); });
 }
 
 template <class Payload>
@@ -130,7 +130,7 @@ class NodeIterator
    * Type aliases
    *##########################################################################*/
 
-  using Container = PayloadContainer<Payload>;
+  using Record_t = typename NodeHeader<Payload>::Record;
   using Node_t = NodeHeader<Payload>;
   using Iter4_t = typename Node4<Payload>::Iterator;
   using Iter16_t = typename Node16<Payload>::Iterator;
@@ -230,11 +230,11 @@ class NodeIterator
 
   /**
    * @retval 1st: a partial key of a current position.
-   * @retval 2nd: a corresponding payload container.
+   * @retval 2nd: a copy of a corresponding record.
    */
   auto
   operator*() const  //
-      -> std::pair<uint8_t, Container>
+      -> std::pair<uint8_t, Record_t>
   {
     return node_->Visit([&](auto* n) { return *GetIter(n); });
   }

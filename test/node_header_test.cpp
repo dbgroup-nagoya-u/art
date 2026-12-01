@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <type_traits>
 
 // external libraries
 #include <gtest/gtest.h>
@@ -30,10 +31,37 @@
 
 // local sources
 #include "dbgroup/index/art/component/common.hpp"
-#include "dbgroup/index/art/component/payload_container.hpp"
+#include "dbgroup/index/art/utility.hpp"
 
 namespace dbgroup::index::art::component::test
 {
+/*############################################################################*
+ * Global constants and classes
+ *############################################################################*/
+
+/// a payload whose most significant bit is set.
+constexpr uint64_t kMSBValue = 1UL << 63UL;
+
+/// a payload whose bits are all set.
+constexpr uint64_t kAllOnesValue = ~0UL;
+
+/// a payload with a small value.
+constexpr uint64_t kSmallValue = 123;
+
+/**
+ * @brief A payload class that cannot be inlined.
+ *
+ */
+struct LongPayload {
+  /// the first word.
+  uint64_t upper{};
+
+  /// the second word.
+  uint64_t lower{};
+
+  auto operator==(const LongPayload&) const -> bool = default;
+};
+
 /*############################################################################*
  * Fixture definitions
  *############################################################################*/
@@ -46,7 +74,6 @@ class NodeHeaderFixture : public testing::Test
    *##########################################################################*/
 
   using Payload = uint64_t;
-  using Container = PayloadContainer<Payload>;
 
   /**
    * @brief A class for creating and releasing a node header in tests.
@@ -78,6 +105,103 @@ class NodeHeaderFixture : public testing::Test
   {
   }
 };
+
+template <class Payload>
+class RecordFixture : public testing::Test
+{
+ protected:
+  /*##########################################################################*
+   * Type aliases
+   *##########################################################################*/
+
+  using Node = NodeHeader<Payload>;
+  using Container = typename Node::Container;
+  using Record_t = typename Node::Record;
+  using RecordRef_t = typename Node::RecordRef;
+
+  /*##########################################################################*
+   * Internal constants
+   *##########################################################################*/
+
+  /// the number of records for tests.
+  static constexpr size_t kRecNum = 16;
+
+  /*##########################################################################*
+   * Setup/Teardown
+   *##########################################################################*/
+
+  void
+  SetUp() override
+  {
+  }
+
+  void
+  TearDown() override
+  {
+  }
+
+  /*##########################################################################*
+   * Utility functions
+   *##########################################################################*/
+
+  /**
+   * @param val a seed value.
+   * @return a payload created from a given value.
+   */
+  static auto
+  MakePayload(             //
+      const uint64_t val)  //
+      -> Payload
+  {
+    if constexpr (std::is_same_v<Payload, LongPayload>) {
+      return LongPayload{val, ~val};
+    } else {
+      return val;
+    }
+  }
+
+  /**
+   * @param pos the position of a record.
+   * @return a reference to the record.
+   */
+  auto
+  GetRef(                //
+      const size_t pos)  //
+      -> RecordRef_t
+  {
+    return RecordRef_t{&(containers_[pos]), flags_, pos};
+  }
+
+  /**
+   * @return a dummy node pointer (never dereferenced).
+   */
+  auto
+  GetDummyChild()  //
+      -> Node*
+  {
+    return reinterpret_cast<Node*>(&dummy_);
+  }
+
+  /*##########################################################################*
+   * Internal member variables
+   *##########################################################################*/
+
+  /// containers for tests.
+  Container containers_[kRecNum]{};
+
+  /// payload flags for tests.
+  uint8_t flags_[GetFlagBytes(kRecNum)]{};
+
+  /// a dummy region for node pointers.
+  uint64_t dummy_{};
+};
+
+/*############################################################################*
+ * Preparation for typed testing
+ *############################################################################*/
+
+using Payloads = ::testing::Types<uint64_t, LongPayload>;
+TYPED_TEST_SUITE(RecordFixture, Payloads);
 
 /*############################################################################*
  * Test definitions
@@ -128,6 +252,115 @@ TEST_F(NodeHeaderFixture, PrefixModifiersPerformCorrectly)
   for (size_t i = 0; i < modified_len; ++i) {
     EXPECT_EQ(header->GetPrefixAt(i), key[reduce_len + i]);
   }
+}
+
+TYPED_TEST(RecordFixture, InlinableFlagsAreDeterminedBySize)
+{
+  EXPECT_TRUE(IsInlinable<uint64_t>());
+  EXPECT_TRUE(IsInlinable<uint32_t>());
+  EXPECT_FALSE(IsInlinable<LongPayload>());
+}
+
+TYPED_TEST(RecordFixture, EmptyRecordHasNoValue)
+{
+  const typename TestFixture::Record_t empty_record{};
+  EXPECT_TRUE(empty_record.IsEmpty());
+  EXPECT_FALSE(empty_record.HasChild());
+  EXPECT_FALSE(empty_record.HasPayload());
+  EXPECT_FALSE(empty_record.GetPayload());
+
+  const auto& ref = this->GetRef(0);
+  EXPECT_TRUE(ref);
+  EXPECT_TRUE(ref.Load().IsEmpty());
+  EXPECT_FALSE(ref.HasChild());
+  EXPECT_FALSE(ref.HasPayload());
+
+  const typename TestFixture::RecordRef_t null_ref{};
+  EXPECT_FALSE(null_ref);
+}
+
+TYPED_TEST(RecordFixture, RecordWithNodePointerHasChild)
+{
+  auto* child = this->GetDummyChild();
+  auto&& ref = this->GetRef(0);
+  ref.SetChild(child);
+
+  const auto& record = ref.Load();
+  EXPECT_FALSE(record.IsEmpty());
+  EXPECT_TRUE(record.HasChild());
+  EXPECT_EQ(record.GetChild(), child);
+  EXPECT_FALSE(record.HasPayload());
+  EXPECT_FALSE(record.GetPayload());
+}
+
+TYPED_TEST(RecordFixture, RecordWithPayloadHasPayloadEvenIfMSBIsSet)
+{
+  for (const auto val : {kSmallValue, kMSBValue, kAllOnesValue}) {
+    const auto& payload = TestFixture::MakePayload(val);
+    auto&& ref = this->GetRef(0);
+    ref.SetPayload(payload);
+
+    const auto& record = ref.Load();
+    EXPECT_FALSE(record.IsEmpty());
+    EXPECT_FALSE(record.HasChild());
+    EXPECT_TRUE(record.HasPayload());
+    EXPECT_EQ(record.GetPayload(), payload);
+
+    ref.Clear();
+    EXPECT_TRUE(ref.Load().IsEmpty());
+  }
+}
+
+TYPED_TEST(RecordFixture, SetPayloadOverwritesExistingPayload)
+{
+  const auto& old_payload = TestFixture::MakePayload(kSmallValue);
+  const auto& new_payload = TestFixture::MakePayload(kMSBValue);
+  auto&& ref = this->GetRef(0);
+
+  ref.SetPayload(old_payload);
+  EXPECT_EQ(ref.GetPayload(), old_payload);
+  ref.SetPayload(new_payload);
+  EXPECT_EQ(ref.GetPayload(), new_payload);
+
+  // replacing a payload with a child releases the payload
+  ref.SetChild(this->GetDummyChild());
+  EXPECT_TRUE(ref.HasChild());
+  EXPECT_FALSE(ref.HasPayload());
+}
+
+TYPED_TEST(RecordFixture, FlagsAreIndependentForEachPosition)
+{
+  constexpr size_t kChildPos = 3;
+  constexpr size_t kPayloadPos = 9;
+  const auto& payload = TestFixture::MakePayload(kAllOnesValue);
+  this->GetRef(kChildPos).SetChild(this->GetDummyChild());
+  this->GetRef(kPayloadPos).SetPayload(payload);
+
+  for (size_t i = 0; i < TestFixture::kRecNum; ++i) {
+    const auto& record = this->GetRef(i).Load();
+    EXPECT_EQ(HasPayloadAt(this->flags_, i), i == kPayloadPos);
+    EXPECT_EQ(record.HasPayload(), i == kPayloadPos);
+    EXPECT_EQ(record.HasChild(), i == kChildPos);
+    EXPECT_EQ(record.IsEmpty(), i != kChildPos && i != kPayloadPos);
+  }
+
+  this->GetRef(kPayloadPos).Clear();
+}
+
+TYPED_TEST(RecordFixture, MoveTransfersRecords)
+{
+  const auto& payload = TestFixture::MakePayload(kMSBValue);
+  this->GetRef(0).SetPayload(payload);
+  this->GetRef(1).SetChild(this->GetDummyChild());
+
+  // move the records to other positions (the originals are just discarded)
+  this->GetRef(2).Store(this->GetRef(0).Load());
+  this->GetRef(3).Store(this->GetRef(1).Load());
+  EXPECT_EQ(this->GetRef(2).GetPayload(), payload);
+  EXPECT_TRUE(this->GetRef(3).HasChild());
+  EXPECT_EQ(this->GetRef(3).GetChild(), this->GetDummyChild());
+
+  this->GetRef(2).Clear();
 }
 
 }  // namespace dbgroup::index::art::component::test

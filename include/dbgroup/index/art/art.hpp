@@ -40,7 +40,6 @@
 #include "dbgroup/index/art/component/node_4.hpp"
 #include "dbgroup/index/art/component/node_48.hpp"
 #include "dbgroup/index/art/component/node_header.hpp"
-#include "dbgroup/index/art/component/payload_container.hpp"
 #include "dbgroup/index/art/utility.hpp"
 
 namespace dbgroup::index::art
@@ -54,7 +53,8 @@ namespace dbgroup::index::art
  * @tparam Key A class of stored keys.
  * @tparam Payload A class of stored payloads.
  * @note Pointer keys are treated as variable-length binary keys, and payloads
- * must have fixed lengths of eight bytes.
+ * must have fixed lengths. Payloads of at most eight bytes are embedded into
+ * nodes, and longer ones are allocated separately.
  * @note The APIs of this class are not thread-safe.
  */
 template <class Key, class Payload>
@@ -66,8 +66,8 @@ class Art
 
   using ScanKey = std::optional<std::tuple<Key, size_t, bool>>;
   using NodeType = component::NodeType;
-  using Container = component::PayloadContainer<Payload>;
   using Node_t = component::NodeHeader<Payload>;
+  using Record_t = typename Node_t::Record;
   using Node4_t = component::Node4<Payload>;
   using Node16_t = component::Node16<Payload>;
   using Node48_t = component::Node48<Payload>;
@@ -151,12 +151,12 @@ class Art
       } else {
         // if the begin key is null, the iterator begins from a root node
         stack_.emplace_back(root);
-        container_ = root->GetContainer();
+        record_ = root->GetRecord();
         offset_ = -1;
       }
 
       // the begin position may not have a live record
-      if (!stack_.empty() && !container_.HasPayload()) {  // NOLINT
+      if (!stack_.empty() && !record_.HasPayload()) {
         ++(*this);
       }
     }
@@ -210,7 +210,7 @@ class Art
     {
       do {
         Forward();
-      } while (!stack_.empty() && !container_.HasPayload());  // NOLINT
+      } while (!stack_.empty() && !record_.HasPayload());
     }
 
     /*########################################################################*
@@ -239,9 +239,7 @@ class Art
     GetPayload() const  //
         -> Payload
     {
-      Payload payload{};
-      std::memcpy(&payload, &container_, sizeof(Payload));
-      return payload;
+      return record_.GetContainer().GetPayload();
     }
 
     /**
@@ -279,10 +277,10 @@ class Art
     void
     Forward()
     {
-      if (container_.HasChild()) {  // NOLINT
+      if (record_.HasChild()) {
         // go down to the next level
-        auto* child = container_.GetChild();  // NOLINT
-        container_ = child->GetContainer();
+        auto* child = record_.GetChild();
+        record_ = child->GetRecord();
         if (CompareWithEndKey(offset_) < 0) {
           // keep parent nodes for backtracking
           stack_.emplace_back(child);
@@ -332,7 +330,8 @@ class Art
     }
 
     /**
-     * @brief Copy a key/value pair from the record region of a corresponding node.
+     * @brief Copy a key/value pair from the record region of a corresponding
+     * node.
      *
      * @param iter the internal iterator of a current position.
      */
@@ -341,10 +340,10 @@ class Art
         const NodeIter_t& iter)
     {
       if (iter.IsEnd()) {
-        container_ = Container{};
+        record_ = Record_t{};
         return;
       }
-      std::tie(key_[offset_], container_) = *iter;
+      std::tie(key_[offset_], record_) = *iter;
     }
 
     /*########################################################################*
@@ -374,12 +373,13 @@ class Art
     /**
      * @brief Search and stack nodes/iterators for scanning.
      *
-     * Note that this function assumes that a search key is copied in `key_` before
-     * calling this function.
+     * Note that this function assumes that a search key is copied in `key_`
+     * before calling this function.
      *
      * @param node a root node for searching.
      * @param key_len the length of a search key.
-     * @param closed a flag for indicating the begin position is closed-interval.
+     * @param closed a flag for indicating the begin position is
+     * closed-interval.
      */
     void
     SearchTargetNode(  //
@@ -394,7 +394,7 @@ class Art
         const auto p_cmp = node->PrefixCmp(key_, key_len);
         if (p_cmp < 0) {
           // the prefix is smaller than the begin key
-          container_ = Container{};  // ignore the current position in a parent node
+          record_ = Record_t{};  // ignore the current position in a parent node
           --offset_;
           break;
         }
@@ -403,7 +403,7 @@ class Art
         node->CopyPrefixTo(key_, offset_);
         if (p_cmp > 0 || offset_ >= key_len) {
           // the prefix exceeds the begin key
-          GetRecordFrom(stack.emplace_back(node, 0));  // update key_ and container_
+          GetRecordFrom(stack.emplace_back(node, 0));  // update key_ and record_
           break;
         }
 
@@ -411,24 +411,24 @@ class Art
         const auto partial_key = key_[offset_];
         const auto& iter = stack.emplace_back(node, partial_key, kClosed);
         const auto is_end = iter.IsEnd();
-        GetRecordFrom(iter);  // update key_ and container_
+        GetRecordFrom(iter);  // update key_ and record_
 
         // check a current record
         if (is_end || key_[offset_] > partial_key) break;  // exceed the search key
         if (offset_ + 1 == key_len) {
           // found the search key
           if (closed) break;
-          container_ = Container{};  // ignore the current position
+          record_ = Record_t{};  // ignore the current position
           break;
         }
 
         // go down to the next level
-        if (!container_.HasChild()) {  // NOLINT
+        if (!record_.HasChild()) {
           // there is no child node, so begin from the next record
-          container_ = Container{};  // ignore the current position
+          record_ = Record_t{};  // ignore the current position
           break;
         }
-        node = container_.GetChild();  // NOLINT
+        node = record_.GetChild();
         ++offset_;
       }
 
@@ -472,8 +472,8 @@ class Art
     /// the stack of iterators for each level.
     IterStack_t stack_{};
 
-    /// the container of a current position.
-    Container container_{};
+    /// a copy of the record in a current position.
+    Record_t record_{};
 
     /// the offset value of a current position.
     int64_t offset_{0};
@@ -551,10 +551,10 @@ class Art
 
     if (offset < key_len) {
       // search a payload in a current node
-      auto* container = node->SearchContainer(binary_key[offset]);
-      if (!container) return false;
-      if (!container->HasChild()) return CopyPayload(container->GetPayload(), out);
-      node = container->GetChild();  // check child's header
+      auto record = node->SearchRecord(binary_key[offset]);
+      if (!record) return false;
+      if (!record.HasChild()) return CopyPayload(record.GetPayload(), out);
+      node = record.GetChild();  // check child's header
     }
 
     // a node may have a payload in its header
@@ -616,8 +616,8 @@ class Art
     if (offset < key_len) {
       // a node may have a payload in its record region
       const auto partial_key = binary_key[offset];
-      auto* container = node->SearchContainer(partial_key);
-      if (!container) {
+      auto record = node->SearchRecord(partial_key);
+      if (!record) {
         // there is no the same key, so insert a new record
         if (!node->HasCapacity()) {
           // the node is full, so swap to a new node with more capacity
@@ -628,17 +628,17 @@ class Art
       }
 
       // there is a duplicate key, so check it is a child node
-      if (!container->HasChild()) {
-        if (const auto& cur = container->GetPayload(); cur) {
-          container->SetPayload(MergePayload(*cur, payload, merger));
+      if (!record.HasChild()) {
+        if (const auto& cur = record.GetPayload(); cur) {
+          record.SetPayload(MergePayload(*cur, payload, merger));
         } else {
           // a record has been deleted, so reuse it
           node->AddDeletedCount(-1);
-          container->SetPayload(payload);
+          record.SetPayload(payload);
         }
         return;
       }
-      node = container->GetChild();  // check child's header
+      node = record.GetChild();  // check child's header
     }
 
     // a node may have a payload in its header
@@ -656,7 +656,8 @@ class Art
    * @param[in] key_len The length of a target key.
    * @param[in] payload A target payload.
    * @param[in] pay_len The length of a target payload.
-   * @param[out] old A buffer for storing an existing payload (ignored if nullptr).
+   * @param[out] old A buffer for storing an existing payload (ignored if
+   * nullptr).
    * @retval true if a new record is inserted.
    * @retval false if the key exists.
    * @throws std::invalid_argument if the key or payload length is invalid.
@@ -684,8 +685,8 @@ class Art
     if (offset < key_len) {
       // a node may have a payload in its record region
       const auto partial_key = binary_key[offset];
-      auto* container = node->SearchContainer(partial_key);
-      if (!container) {
+      auto record = node->SearchRecord(partial_key);
+      if (!record) {
         // there is no the same key, so insert a new record
         if (!node->HasCapacity()) {
           // the node is full, so swap to a new node with more capacity
@@ -696,14 +697,14 @@ class Art
       }
 
       // there is a duplicate key, so check uniqueness
-      if (CopyPayload(container->GetPayload(), old)) return false;
-      if (!container->HasChild()) {
+      if (CopyPayload(record.GetPayload(), old)) return false;
+      if (!record.HasChild()) {
         // a record has been deleted, so reuse it
         node->AddDeletedCount(-1);
-        container->SetPayload(payload);
+        record.SetPayload(payload);
         return true;
       }
-      node = container->GetChild();  // check child's header
+      node = record.GetChild();  // check child's header
     }
 
     // a node may have a payload in its header
@@ -720,7 +721,8 @@ class Art
    * @param[in] key_len The length of a target key.
    * @param[in] payload A target payload.
    * @param[in] pay_len The length of a target payload.
-   * @param[out] old A buffer for storing a previous payload (ignored if nullptr).
+   * @param[out] old A buffer for storing a previous payload (ignored if
+   * nullptr).
    * @param[in] merger A function for merging payloads.
    * @retval true if the key exists (i.e., succeeded).
    * @retval false otherwise.
@@ -748,18 +750,18 @@ class Art
     if (offset < key_len) {
       // a node may have a payload in its record region
       const auto partial_key = binary_key[offset];
-      auto* container = node->SearchContainer(partial_key);
-      if (!container) return false;  // there is no the same key
+      auto record = node->SearchRecord(partial_key);
+      if (!record) return false;  // there is no the same key
 
       // there is a duplicate key, so check it is a child node
-      if (!container->HasChild()) {
-        const auto& cur = container->GetPayload();
+      if (!record.HasChild()) {
+        const auto& cur = record.GetPayload();
         if (!cur) return false;
         CopyPayload(cur, old);
-        container->SetPayload(MergePayload(*cur, payload, merger));
+        record.SetPayload(MergePayload(*cur, payload, merger));
         return true;
       }
-      node = container->GetChild();  // check child's header
+      node = record.GetChild();  // check child's header
     }
 
     // a node may have a payload in its header
@@ -775,7 +777,8 @@ class Art
    *
    * @param[in] key A target key.
    * @param[in] key_len The length of a target key.
-   * @param[out] old A buffer for storing a deleted payload (ignored if nullptr).
+   * @param[out] old A buffer for storing a deleted payload (ignored if
+   * nullptr).
    * @retval true if the key exists (i.e., succeeded).
    * @retval false otherwise.
    * @throws std::invalid_argument if the key length is invalid.
@@ -796,21 +799,21 @@ class Art
     if (offset < key_len) {
       // a node may have a payload in its record region
       const auto partial_key = binary_key[offset];
-      auto* container = node->SearchContainer(partial_key);
-      if (!container) return false;  // there is no the same key
+      auto record = node->SearchRecord(partial_key);
+      if (!record) return false;  // there is no the same key
 
       // there is a duplicate key, so check existence
-      if (CopyPayload(container->GetPayload(), old)) {
+      if (CopyPayload(record.GetPayload(), old)) {
         // a payload has been embedded
-        *container = Container{};
+        record.Clear();
         node->AddDeletedCount(1);
         if (node->CanShrink()) {
           ShrinkNode(stack, binary_key);
         }
         return true;
       }
-      if (!container->HasChild()) return false;  // a payload has been deleted
-      node = container->GetChild();              // check child's header
+      if (!record.HasChild()) return false;  // a payload has been deleted
+      node = record.GetChild();              // check child's header
     }
 
     // a node may have a payload in its header
@@ -852,7 +855,8 @@ class Art
    * @brief Check whether a given payload length is valid.
    *
    * @param pay_len The length of a target payload.
-   * @throws std::invalid_argument if the payload length is not `sizeof(Payload)`.
+   * @throws std::invalid_argument if the payload length is not
+   * `sizeof(Payload)`.
    */
   static void
   VerifyPayloadLength(  //
@@ -939,14 +943,16 @@ class Art
       Node_t* node)
   {
     node->Visit([](auto* n) {
-      for (auto&& iter = n->begin(); iter != n->end(); ++iter) {
-        auto [key, container] = *iter;
-        if (container.HasChild()) {              // NOLINT
-          DeleteChildren(container.GetChild());  // NOLINT
+      for (auto [key, record] : *n) {
+        if (record.HasChild()) {
+          DeleteChildren(record.GetChild());
+        } else {
+          record.ReleasePayload();
         }
       }
     });
 
+    node->DeletePayloadIfExist();
     Node_t::Delete(node);
   }
 
@@ -1058,8 +1064,8 @@ class Art
       }
 
       // the node has free space, so check a deleted record before insertion
-      auto* container = node->SearchContainer(partial_key);
-      if (!container) {
+      auto record = node->SearchRecord(partial_key);
+      if (!record) {
         // there is no the same key, so insert a new record
         node->InsertRecord(partial_key, new_node);
         return;
@@ -1067,7 +1073,7 @@ class Art
 
       // there is a deleted record, so reuse it
       node->AddDeletedCount(-1);
-      *container = Container{new_node};
+      record.SetChild(new_node);
       return;
     }
 
@@ -1100,8 +1106,9 @@ class Art
   /**
    * @brief Search a leaf node by using a given key.
    *
-   * Note that if there is no completely matched path with the given key, a returned
-   * stack will contain only nodes with the same prefix as the given key.
+   * Note that if there is no completely matched path with the given key, a
+   * returned stack will contain only nodes with the same prefix as the given
+   * key.
    *
    * @param key a binary key.
    * @param key_len the length of a key.
@@ -1127,12 +1134,12 @@ class Art
       }
 
       // go down to the next level
-      const auto* container = node->SearchContainer(key[offset]);
-      if (!container || !container->HasChild()) {
+      const auto record = node->SearchRecord(key[offset]);
+      if (!record || !record.HasChild()) {
         stack.emplace_back(nullptr, offset);  // set a dummy pointer with offset
         break;
       }
-      node = container->GetChild();
+      node = record.GetChild();
       ++offset;
       stack.emplace_back(node, offset);
     }

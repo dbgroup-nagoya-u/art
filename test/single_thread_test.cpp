@@ -41,6 +41,8 @@ using TestTargets = ::testing::Types<     //
     IndexInfo<Index, UInt4, UInt8>,       // small keys
     IndexInfo<Index, Int8, UInt8>,        // signed keys
     IndexInfo<Index, Var, UInt8>,         // varlen keys
+    IndexInfo<Index, UInt8, UInt4>,       // small payloads
+    IndexInfo<Index, UInt8, UInt16>,      // long payloads
     IndexInfo<FixLenIndex, UInt8, UInt8>  // APIs returning std::optional
     >;
 INSTANTIATE_TYPED_TEST_SUITE_P(Art, IndexFixture, TestTargets);

@@ -19,6 +19,11 @@
 
 // C++ standard libraries
 #include <cstddef>
+#include <type_traits>
+
+// our libraries
+#include <dbgroup/constants.hpp>
+#include <dbgroup/index/utility.hpp>
 
 namespace dbgroup::index::art
 {
@@ -28,6 +33,24 @@ namespace dbgroup::index::art
 
 /// @brief The maximum size of variable-length keys.
 constexpr size_t kMaxVarKeySize = (ART_MAX_VARLEN_KEY_SIZE);
+
+/*############################################################################*
+ * Global utilities
+ *############################################################################*/
+
+/**
+ * @tparam T A target class.
+ * @retval true if a given class is inlinable into a word region.
+ * @retval false otherwise.
+ * @note Variable-length data are never inlined.
+ */
+template <class T>
+constexpr auto
+IsInlinable() noexcept  //
+    -> bool
+{
+  return !IsVarLenData<T>() && sizeof(T) <= kWordSize && std::is_trivially_copyable_v<T>;
+}
 
 }  // namespace dbgroup::index::art
 

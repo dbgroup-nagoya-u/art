@@ -26,7 +26,6 @@
 // local sources
 #include "dbgroup/index/art/component/common.hpp"
 #include "dbgroup/index/art/component/node_header.hpp"
-#include "dbgroup/index/art/component/payload_container.hpp"
 
 namespace dbgroup::index::art::component
 {
@@ -47,8 +46,10 @@ class Node256 : public NodeHeader<Payload>
    * Type aliases
    *##########################################################################*/
 
-  using Container = PayloadContainer<Payload>;
   using Node = NodeHeader<Payload>;
+  using Container = typename Node::Container;
+  using Record_t = typename Node::Record;
+  using RecordRef_t = typename Node::RecordRef;
   using Node48_t = Node48<Payload>;
 
   // header members used in this class
@@ -95,7 +96,7 @@ class Node256 : public NodeHeader<Payload>
         : node_{node}
         , pos_{static_cast<int64_t>(pos)}
     {
-      while (pos_ < static_cast<int64_t>(k256) && node_->containers_[pos_].IsEmpty()) {
+      while (pos_ < static_cast<int64_t>(k256) && node_->GetRecord(pos_).IsEmpty()) {
         // forward until the next not empty key
         ++pos_;
       }
@@ -115,7 +116,7 @@ class Node256 : public NodeHeader<Payload>
         : node_{node}
         , pos_{partial_key + (closed ? 0 : 1)}
     {
-      while (pos_ < static_cast<int64_t>(k256) && node_->containers_[pos_].IsEmpty()) {
+      while (pos_ < static_cast<int64_t>(k256) && node_->GetRecord(pos_).IsEmpty()) {
         // forward until the next not empty key
         ++pos_;
       }
@@ -156,8 +157,7 @@ class Node256 : public NodeHeader<Payload>
     operator++()  //
         -> Iterator&
     {
-      for (++pos_; pos_ < static_cast<int64_t>(k256) && node_->containers_[pos_].IsEmpty();
-           ++pos_) {
+      for (++pos_; pos_ < static_cast<int64_t>(k256) && node_->GetRecord(pos_).IsEmpty(); ++pos_) {
         // forward until the next not empty key
       }
       return *this;
@@ -165,13 +165,13 @@ class Node256 : public NodeHeader<Payload>
 
     /**
      * @retval 1st: a partial key of a current position.
-     * @retval 2nd: a corresponding payload container.
+     * @retval 2nd: a copy of a corresponding record.
      */
     constexpr auto
     operator*() const  //
-        -> std::pair<uint8_t, Container>
+        -> std::pair<uint8_t, Record_t>
     {
-      return {pos_, node_->containers_[pos_]};
+      return {pos_, node_->GetRecord(pos_)};
     }
 
     /*########################################################################*
@@ -191,7 +191,8 @@ class Node256 : public NodeHeader<Payload>
     }
 
     /**
-     * @retval true if this iterator reaches the end position of a corresponding node.
+     * @retval true if this iterator reaches the end position of a corresponding
+     * node.
      * @retval false otherwise.
      */
     [[nodiscard]]
@@ -251,7 +252,8 @@ class Node256 : public NodeHeader<Payload>
    *##########################################################################*/
 
   /**
-   * @brief A dummy function for std::variant (this function must not be called).
+   * @brief A dummy function for std::variant (this function must not be
+   * called).
    *
    * @return nullptr.
    */
@@ -283,16 +285,15 @@ class Node256 : public NodeHeader<Payload>
    * @brief Search records by using a given key.
    *
    * @param partial_key a search key.
-   * @retval a container address if this node includes the given key.
-   * @retval nullptr otherwise.
+   * @retval a reference to a record if this node includes the given key.
+   * @retval a null reference otherwise.
    */
   auto
-  SearchContainer(                //
+  SearchRecord(                   //
       const uint8_t partial_key)  //
-      -> Container*
+      -> RecordRef_t
   {
-    auto* container = &(containers_[partial_key]);
-    return (container->IsEmpty()) ? nullptr : container;
+    return GetRecord(partial_key).IsEmpty() ? RecordRef_t{} : GetRecordRef(partial_key);
   }
 
   /**
@@ -311,7 +312,7 @@ class Node256 : public NodeHeader<Payload>
   {
     assert(HasCapacity());
 
-    containers_[key] = Container{payload};
+    GetRecordRef(key).Store(payload);
     AddRecordCount();
   }
 
@@ -326,14 +327,14 @@ class Node256 : public NodeHeader<Payload>
       const uint8_t key,
       Node* child)
   {
-    containers_[key] = Container{child};
+    GetRecordRef(key).SetChild(child);
   }
 
   /**
    * @brief Create an iterator based on a search key.
    *
-   * Note that if a target node does not have a search key, the position of an iterator
-   * moves to the next record.
+   * Note that if a target node does not have a search key, the position of an
+   * iterator moves to the next record.
    *
    * @param partial_key a search key.
    * @param closed a flag for indicating closed-interval.
@@ -382,8 +383,41 @@ class Node256 : public NodeHeader<Payload>
 
  private:
   /*##########################################################################*
+   * Internal utilities
+   *##########################################################################*/
+
+  /**
+   * @param pos the position of a record.
+   * @return a copy of the record.
+   */
+  [[nodiscard]]
+  auto
+  GetRecord(                   //
+      const size_t pos) const  //
+      -> Record_t
+  {
+    return Record_t{containers_[pos], HasPayloadAt(payload_flags_, pos)};
+  }
+
+  /**
+   * @param pos the position of a record.
+   * @return a reference to the record.
+   */
+  [[nodiscard]]
+  auto
+  GetRecordRef(          //
+      const size_t pos)  //
+      -> RecordRef_t
+  {
+    return RecordRef_t{&(containers_[pos]), payload_flags_, pos};
+  }
+
+  /*##########################################################################*
    * Internal member variables
    *##########################################################################*/
+
+  /// a bitmap for indicating each container has a payload.
+  uint8_t payload_flags_[GetFlagBytes(k256)]{};
 
   /// a container region.
   Container containers_[k256]{};
