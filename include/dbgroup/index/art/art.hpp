@@ -1056,24 +1056,27 @@ class Art
       auto* new_node = Node4_t::CreateNodes(key, key_len, offset, payload);
       stack.pop_back();           // remove a dummy element
       node = stack.back().first;  // get the current node
+
+      // check an existing record before insertion
+      if (auto record = node->SearchRecord(partial_key); record) {
+        if (const auto& cur = record.GetPayload(); cur) {
+          // the existing key is a prefix of the new key, so move its payload
+          // into the header of the new child
+          new_node->SetPayload(*cur);
+        } else {
+          // there is a deleted record, so reuse it
+          node->AddDeletedCount(-1);
+        }
+        record.SetChild(new_node);
+        return;
+      }
+
+      // there is no the same key, so insert a new record
       if (!node->HasCapacity()) {
         // the node is full, so swap to a new node with more capacity
         node = ExpandNode(stack, key);
-        node->InsertRecord(partial_key, new_node);
-        return;
       }
-
-      // the node has free space, so check a deleted record before insertion
-      auto record = node->SearchRecord(partial_key);
-      if (!record) {
-        // there is no the same key, so insert a new record
-        node->InsertRecord(partial_key, new_node);
-        return;
-      }
-
-      // there is a deleted record, so reuse it
-      node->AddDeletedCount(-1);
-      record.SetChild(new_node);
+      node->InsertRecord(partial_key, new_node);
       return;
     }
 

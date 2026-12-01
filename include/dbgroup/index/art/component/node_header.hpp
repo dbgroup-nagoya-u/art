@@ -663,6 +663,8 @@ class NodeHeader
   /**
    * @retval true if this node can shrink to a smaller one.
    * @retval false otherwise.
+   * @note Node4 can shrink (i.e., be removed) only if it has neither records
+   * nor a payload in its header.
    */
   [[nodiscard]]
   constexpr auto
@@ -672,7 +674,7 @@ class NodeHeader
     const size_t actual_rec_count = record_count_ - deleted_count_;
     switch (GetNodeType()) {
       case kNode4:
-        return actual_rec_count == 0;
+        return actual_rec_count == 0 && payload_flag_ == 0;
       case kNode16:
         return actual_rec_count <= k4;
       case kNode48:

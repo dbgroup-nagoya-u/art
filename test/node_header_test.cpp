@@ -233,6 +233,20 @@ TEST_F(NodeHeaderFixture, PayloadSettersGettersPerformCorrectly)
   EXPECT_EQ(payload, old_payload);
 }
 
+TEST_F(NodeHeaderFixture, Node4WithHeaderPayloadCannotShrink)
+{
+  const Payload payload{123};
+  auto&& header = std::make_unique<Header>();
+  EXPECT_TRUE(header->CanShrink());
+
+  // a header payload must be kept even if there are no records
+  header->SetPayload(payload);
+  EXPECT_FALSE(header->CanShrink());
+
+  EXPECT_EQ(header->DeletePayloadIfExist(), kSuccess);
+  EXPECT_TRUE(header->CanShrink());
+}
+
 TEST_F(NodeHeaderFixture, PrefixModifiersPerformCorrectly)
 {
   const char str_key[] = "0123456789abcde";
