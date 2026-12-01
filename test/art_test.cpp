@@ -1,0 +1,668 @@
+/*
+ * Copyright 2022 Database Group, Nagoya University
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// the corresponding header
+#include "dbgroup/index/art/art.hpp"
+
+// C++ standard libraries
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <map>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+// external libraries
+#include <gtest/gtest.h>
+
+// local sources
+#include "dbgroup/index/art/utility.hpp"
+
+namespace dbgroup::index::art::test
+{
+/*############################################################################*
+ * Global constants and classes
+ *############################################################################*/
+
+/// @brief The capacities of each node type.
+constexpr size_t kNodeCapacities[] = {4, 16, 48, 256};
+
+/// @brief The maximum value of partial keys.
+constexpr uint64_t kMaxPartialKey = 0xFF;
+
+/// @brief The number of records for deleting all the records.
+constexpr size_t kRecNum = 1000;
+
+/// @brief A payload whose most significant bit is set.
+constexpr uint64_t kMSBValue = 1UL << 63UL;
+
+/// @brief A payload whose bits are all set.
+constexpr uint64_t kAllOnesValue = ~0UL;
+
+/**
+ * @brief A payload class that cannot be inlined.
+ *
+ */
+struct LongPayload {
+  /// @brief The first word.
+  uint64_t upper{};
+
+  /// @brief The second word.
+  uint64_t lower{};
+
+  auto operator==(const LongPayload&) const -> bool = default;
+};
+
+/*############################################################################*
+ * Fixture definitions
+ *############################################################################*/
+
+template <class Payload>
+class ArtFixture : public testing::Test
+{
+ protected:
+  /*##########################################################################*
+   * Type aliases
+   *##########################################################################*/
+
+  using VarIndex = ArtFixLen<char*, Payload>;
+  using FixIndex = ArtFixLen<uint64_t, Payload>;
+  using VarScanKey = std::optional<std::tuple<char*, size_t, bool>>;
+  using FixScanKey = std::optional<std::tuple<uint64_t, size_t, bool>>;
+  using VarRecords = std::vector<std::pair<std::string, Payload>>;
+  using FixRecords = std::vector<std::pair<uint64_t, Payload>>;
+
+  /*##########################################################################*
+   * Setup/Teardown
+   *##########################################################################*/
+
+  void
+  SetUp() override
+  {
+  }
+
+  void
+  TearDown() override
+  {
+  }
+
+  /*##########################################################################*
+   * Utility functions
+   *##########################################################################*/
+
+  /**
+   * @param val a seed value.
+   * @return a payload created from a given value.
+   */
+  static auto
+  MakePayload(             //
+      const uint64_t val)  //
+      -> Payload
+  {
+    if constexpr (std::is_same_v<Payload, LongPayload>) {
+      return LongPayload{val, ~val};
+    } else {
+      return val;
+    }
+  }
+
+  /**
+   * @param len the length of a key.
+   * @param c a character to be repeated.
+   * @return a key that consists of a given character.
+   */
+  static auto
+  MakeKey(  //
+      const size_t len,
+      const char c = 'a')  //
+      -> std::string
+  {
+    std::string key(len, c);
+    return key;
+  }
+
+  /**
+   * @param key a variable-length key.
+   * @param closed a flag for indicating a closed interval.
+   * @return a scan key.
+   */
+  static auto
+  ToScanKey(  //
+      std::string key,
+      const bool closed)  //
+      -> VarScanKey
+  {
+    return std::make_tuple(key.data(), key.size(), closed);
+  }
+
+  /**
+   * @param key a fixed-length key.
+   * @param closed a flag for indicating a closed interval.
+   * @return a scan key.
+   */
+  static auto
+  ToScanKey(  //
+      const uint64_t key,
+      const bool closed)  //
+      -> FixScanKey
+  {
+    return std::make_tuple(key, sizeof(uint64_t), closed);
+  }
+
+  /**
+   * @brief Write a given key with a payload created from a given value.
+   *
+   * @param index a target index.
+   * @param key a variable-length key.
+   * @param val a seed value of a payload.
+   */
+  static void
+  Write(  //
+      VarIndex& index,
+      std::string key,
+      const uint64_t val)
+  {
+    index.Write(key.data(), MakePayload(val), key.size());
+  }
+
+  /**
+   * @param index a target index.
+   * @param key a variable-length key.
+   * @return the payload of a given key if exist.
+   */
+  static auto
+  Read(  //
+      VarIndex& index,
+      std::string key)  //
+      -> std::optional<Payload>
+  {
+    return index.Read(key.data(), key.size());
+  }
+
+  /**
+   * @param index a target index.
+   * @param key a variable-length key.
+   * @return the deleted payload if exist.
+   */
+  static auto
+  Delete(  //
+      VarIndex& index,
+      std::string key)  //
+      -> std::optional<Payload>
+  {
+    return index.Delete(key.data(), key.size());
+  }
+
+  /**
+   * @param index a target index.
+   * @param begin_key a begin key if exist.
+   * @param end_key an end key if exist.
+   * @return all the records in a given range.
+   */
+  static auto
+  ScanAll(  //
+      VarIndex& index,
+      const VarScanKey& begin_key = std::nullopt,
+      const VarScanKey& end_key = std::nullopt)  //
+      -> VarRecords
+  {
+    VarRecords records{};
+    for (auto&& iter = index.Scan(begin_key, end_key); iter; ++iter) {
+      records.emplace_back(std::string(iter.GetKey(), iter.GetKeyLength()), iter.GetPayload());
+    }
+    return records;
+  }
+
+  /**
+   * @param index a target index.
+   * @param begin_key a begin key if exist.
+   * @param end_key an end key if exist.
+   * @return all the records in a given range.
+   */
+  static auto
+  ScanAll(  //
+      FixIndex& index,
+      const FixScanKey& begin_key = std::nullopt,
+      const FixScanKey& end_key = std::nullopt)  //
+      -> FixRecords
+  {
+    FixRecords records{};
+    for (auto&& iter = index.Scan(begin_key, end_key); iter; ++iter) {
+      records.emplace_back(iter.GetKey(), iter.GetPayload());
+    }
+    return records;
+  }
+
+  /**
+   * @param expected expected key/value pairs.
+   * @return expected records with payloads.
+   */
+  static auto
+  ToRecords(                                            //
+      const std::map<std::string, uint64_t>& expected)  //
+      -> VarRecords
+  {
+    VarRecords records{};
+    for (const auto& [key, val] : expected) {
+      records.emplace_back(key, MakePayload(val));
+    }
+    return records;
+  }
+
+  /**
+   * @param cap the capacity of a node.
+   * @return partial keys that fill a node with a given capacity and include
+   * both 0x00 and 0xFF.
+   */
+  static auto
+  MakePartialKeys(       //
+      const size_t cap)  //
+      -> std::vector<uint64_t>
+  {
+    std::vector<uint64_t> keys{};
+    for (size_t i = 0; i < cap; ++i) {
+      keys.emplace_back(i * kMaxPartialKey / (cap - 1));
+    }
+    return keys;
+  }
+};
+
+/*############################################################################*
+ * Preparation for typed testing
+ *############################################################################*/
+
+using Payloads = ::testing::Types<uint64_t, LongPayload>;
+TYPED_TEST_SUITE(ArtFixture, Payloads);
+
+/*############################################################################*
+ * Test definitions: keys that are prefixes of other keys
+ *############################################################################*/
+
+TYPED_TEST(ArtFixture, PrefixKeysCanBeWrittenInAnyOrder)
+{
+  for (const auto short_first : {true, false}) {
+    typename TestFixture::VarIndex index{};
+    auto short_key = TestFixture::MakeKey(10);
+    auto long_key = TestFixture::MakeKey(11);
+
+    if (short_first) {
+      TestFixture::Write(index, short_key, 1);
+      TestFixture::Write(index, long_key, 2);
+    } else {
+      TestFixture::Write(index, long_key, 2);
+      TestFixture::Write(index, short_key, 1);
+    }
+
+    EXPECT_EQ(TestFixture::Read(index, short_key), TestFixture::MakePayload(1));
+    EXPECT_EQ(TestFixture::Read(index, long_key), TestFixture::MakePayload(2));
+  }
+}
+
+TYPED_TEST(ArtFixture, DeleteLongerKeyKeepsShorterKey)
+{
+  typename TestFixture::VarIndex index{};
+  auto short_key = TestFixture::MakeKey(16);
+  auto long_key = TestFixture::MakeKey(17);
+  TestFixture::Write(index, short_key, 1);
+  TestFixture::Write(index, long_key, 2);
+
+  EXPECT_EQ(TestFixture::Delete(index, long_key), TestFixture::MakePayload(2));
+  EXPECT_EQ(TestFixture::Read(index, short_key), TestFixture::MakePayload(1));
+  EXPECT_FALSE(TestFixture::Read(index, long_key));
+
+  // the longer key can be written again
+  TestFixture::Write(index, long_key, 3);
+  EXPECT_EQ(TestFixture::Read(index, short_key), TestFixture::MakePayload(1));
+  EXPECT_EQ(TestFixture::Read(index, long_key), TestFixture::MakePayload(3));
+}
+
+TYPED_TEST(ArtFixture, DeleteShorterKeyKeepsLongerKey)
+{
+  typename TestFixture::VarIndex index{};
+  auto short_key = TestFixture::MakeKey(16);
+  auto long_key = TestFixture::MakeKey(17);
+  TestFixture::Write(index, short_key, 1);
+  TestFixture::Write(index, long_key, 2);
+
+  EXPECT_EQ(TestFixture::Delete(index, short_key), TestFixture::MakePayload(1));
+  EXPECT_FALSE(TestFixture::Read(index, short_key));
+  EXPECT_EQ(TestFixture::Read(index, long_key), TestFixture::MakePayload(2));
+}
+
+TYPED_TEST(ArtFixture, InsertUpdateDeleteHandlePrefixKeys)
+{
+  typename TestFixture::VarIndex index{};
+  auto short_key = TestFixture::MakeKey(10);
+  auto long_key = TestFixture::MakeKey(20);
+  const auto& old_pay = TestFixture::MakePayload(1);
+  const auto& new_pay = TestFixture::MakePayload(2);
+  TestFixture::Write(index, long_key, 0);
+
+  // a shorter key is not inserted yet
+  EXPECT_FALSE(index.Update(short_key.data(), new_pay, short_key.size()));
+  EXPECT_FALSE(index.Insert(short_key.data(), old_pay, short_key.size()));
+  EXPECT_EQ(index.Insert(short_key.data(), new_pay, short_key.size()), old_pay);
+
+  // update and delete the shorter key
+  EXPECT_EQ(index.Update(short_key.data(), new_pay, short_key.size()), old_pay);
+  EXPECT_EQ(TestFixture::Read(index, short_key), new_pay);
+  EXPECT_EQ(TestFixture::Delete(index, short_key), new_pay);
+  EXPECT_FALSE(TestFixture::Delete(index, short_key));
+  EXPECT_EQ(TestFixture::Read(index, long_key), TestFixture::MakePayload(0));
+}
+
+TYPED_TEST(ArtFixture, ScanReturnsPrefixKeysInOrder)
+{
+  constexpr size_t kMaxLen = 20;
+  constexpr size_t kMidLen = 10;
+  typename TestFixture::VarIndex index{};
+  std::map<std::string, uint64_t> expected{};
+  for (size_t len = kMaxLen; len > 0; --len) {
+    auto key = TestFixture::MakeKey(len);
+    TestFixture::Write(index, key, len);
+    expected.emplace(key, len);
+  }
+  EXPECT_EQ(TestFixture::ScanAll(index), TestFixture::ToRecords(expected));
+
+  // scan with boundary keys
+  auto mid_key = TestFixture::MakeKey(kMidLen);
+  auto&& records = TestFixture::ScanAll(index, TestFixture::ToScanKey(mid_key, true));
+  ASSERT_EQ(records.size(), kMaxLen - kMidLen + 1);
+  EXPECT_EQ(records.front().first, mid_key);
+
+  records = TestFixture::ScanAll(index, TestFixture::ToScanKey(mid_key, false));
+  ASSERT_EQ(records.size(), kMaxLen - kMidLen);
+  EXPECT_EQ(records.front().first.size(), kMidLen + 1);
+
+  records = TestFixture::ScanAll(index, std::nullopt, TestFixture::ToScanKey(mid_key, true));
+  ASSERT_EQ(records.size(), kMidLen);
+  EXPECT_EQ(records.back().first, mid_key);
+
+  records = TestFixture::ScanAll(index, std::nullopt, TestFixture::ToScanKey(mid_key, false));
+  ASSERT_EQ(records.size(), kMidLen - 1);
+  EXPECT_EQ(records.back().first.size(), kMidLen - 1);
+}
+
+/*############################################################################*
+ * Test definitions: node types
+ *############################################################################*/
+
+TYPED_TEST(ArtFixture, DeletedKeysCanBeWrittenAgainInEachNodeType)
+{
+  for (const auto cap : kNodeCapacities) {
+    typename TestFixture::FixIndex index{};
+    for (uint64_t key = 0; key < cap; ++key) {
+      index.Write(key, TestFixture::MakePayload(key));
+    }
+
+    for (uint64_t key = 0; key < cap; ++key) {
+      EXPECT_EQ(index.Delete(key), TestFixture::MakePayload(key)) << "cap: " << cap;
+      EXPECT_FALSE(index.Read(key)) << "cap: " << cap;
+      if (key % 2 == 0) {
+        index.Write(key, TestFixture::MakePayload(key + 1));
+      } else {
+        EXPECT_FALSE(index.Insert(key, TestFixture::MakePayload(key + 1))) << "cap: " << cap;
+      }
+    }
+
+    for (uint64_t key = 0; key < cap; ++key) {
+      EXPECT_EQ(index.Read(key), TestFixture::MakePayload(key + 1)) << "cap: " << cap;
+    }
+  }
+}
+
+TYPED_TEST(ArtFixture, WriteAfterDeletingAllRecordsSucceeds)
+{
+  typename TestFixture::FixIndex index{};
+  for (uint64_t key = 0; key < kRecNum; ++key) {
+    index.Write(key, TestFixture::MakePayload(key));
+  }
+
+  // delete all the records to shrink nodes
+  for (uint64_t key = 0; key < kRecNum; ++key) {
+    EXPECT_EQ(index.Delete(key), TestFixture::MakePayload(key));
+    EXPECT_FALSE(index.Read(key));
+    if (key + 1 < kRecNum) {
+      EXPECT_EQ(index.Read(kRecNum - 1), TestFixture::MakePayload(kRecNum - 1));
+    }
+  }
+  EXPECT_TRUE(TestFixture::ScanAll(index).empty());
+
+  // write the records again
+  for (uint64_t key = 0; key < kRecNum; ++key) {
+    index.Write(key, TestFixture::MakePayload(key));
+  }
+  for (uint64_t key = 0; key < kRecNum; ++key) {
+    EXPECT_EQ(index.Read(key), TestFixture::MakePayload(key));
+  }
+}
+
+TYPED_TEST(ArtFixture, WriteAfterDeletingAllPrefixKeysSucceeds)
+{
+  constexpr size_t kMaxLen = 20;
+  typename TestFixture::VarIndex index{};
+  for (size_t len = 1; len <= kMaxLen; ++len) {
+    auto key = TestFixture::MakeKey(len);
+    TestFixture::Write(index, key, len);
+  }
+
+  // delete the keys with even lengths first, and then odd ones
+  for (const size_t first : {2, 1}) {
+    for (size_t len = first; len <= kMaxLen; len += 2) {
+      auto key = TestFixture::MakeKey(len);
+      EXPECT_EQ(TestFixture::Delete(index, key), TestFixture::MakePayload(len));
+    }
+  }
+  EXPECT_TRUE(TestFixture::ScanAll(index).empty());
+
+  auto key = TestFixture::MakeKey(kMaxLen);
+  TestFixture::Write(index, key, 0);
+  EXPECT_EQ(TestFixture::Read(index, key), TestFixture::MakePayload(0));
+}
+
+/*############################################################################*
+ * Test definitions: compressed prefixes
+ *############################################################################*/
+
+TYPED_TEST(ArtFixture, KeysBranchingAroundMaxPrefixLengthAreDistinguished)
+{
+  for (const size_t common_len : {6, 7, 8, 14, 15, 16}) {
+    typename TestFixture::VarIndex index{};
+    auto key_a = TestFixture::MakeKey(common_len, 'p') + "a-tail";
+    auto key_b = TestFixture::MakeKey(common_len, 'p') + "b-tail";
+    TestFixture::Write(index, key_b, 2);
+    TestFixture::Write(index, key_a, 1);
+
+    EXPECT_EQ(TestFixture::Read(index, key_a), TestFixture::MakePayload(1));
+    EXPECT_EQ(TestFixture::Read(index, key_b), TestFixture::MakePayload(2));
+    const auto& records = TestFixture::ScanAll(index);
+    ASSERT_EQ(records.size(), 2) << "common length: " << common_len;
+    EXPECT_EQ(records.front().first, key_a);
+    EXPECT_EQ(records.back().first, key_b);
+  }
+}
+
+TYPED_TEST(ArtFixture, KeysSplittingCompressedPrefixesAreDistinguished)
+{
+  constexpr size_t kLen = 20;
+  typename TestFixture::VarIndex index{};
+  std::map<std::string, uint64_t> expected{};
+  auto add = [&](std::string key) {
+    const auto val = expected.size();
+    TestFixture::Write(index, key, val);
+    expected.emplace(std::move(key), val);
+  };
+
+  const auto& base = TestFixture::MakeKey(kLen, 'm');
+  add(base);
+  for (size_t i = 0; i < kLen; ++i) {
+    // keys branching in the middle of compressed prefixes
+    for (const auto c : {'l', 'n'}) {
+      auto key = base;
+      key[i] = c;
+      add(std::move(key));
+    }
+    // keys that are prefixes of the base key
+    if (i > 0) {
+      add(base.substr(0, i));
+    }
+  }
+
+  for (const auto& [key, val] : expected) {
+    EXPECT_EQ(TestFixture::Read(index, key), TestFixture::MakePayload(val));
+  }
+  EXPECT_EQ(TestFixture::ScanAll(index), TestFixture::ToRecords(expected));
+}
+
+/*############################################################################*
+ * Test definitions: partial keys of 0x00 and 0xFF
+ *############################################################################*/
+
+TYPED_TEST(ArtFixture, ScanWithBoundaryPartialKeysInEachNodeType)
+{
+  for (const auto cap : kNodeCapacities) {
+    typename TestFixture::FixIndex index{};
+    const auto& keys = TestFixture::MakePartialKeys(cap);
+    const auto next_key = kMaxPartialKey + 1;  // a key in another node
+    for (const auto key : keys) {
+      index.Write(key, TestFixture::MakePayload(key));
+    }
+    index.Write(next_key, TestFixture::MakePayload(next_key));
+
+    // open/closed begin keys with 0xFF
+    auto&& records = TestFixture::ScanAll(index, TestFixture::ToScanKey(kMaxPartialKey, false));
+    ASSERT_EQ(records.size(), 1) << "cap: " << cap;
+    EXPECT_EQ(records.front().first, next_key);
+    records = TestFixture::ScanAll(index, TestFixture::ToScanKey(kMaxPartialKey, true));
+    ASSERT_EQ(records.size(), 2) << "cap: " << cap;
+    EXPECT_EQ(records.front().first, kMaxPartialKey);
+
+    // open/closed begin keys with 0x00
+    records = TestFixture::ScanAll(index, TestFixture::ToScanKey(0, false));
+    ASSERT_EQ(records.size(), cap) << "cap: " << cap;
+    EXPECT_EQ(records.front().first, keys[1]);
+    records = TestFixture::ScanAll(index, TestFixture::ToScanKey(0, true));
+    ASSERT_EQ(records.size(), cap + 1) << "cap: " << cap;
+
+    // open/closed end keys with 0x00 and 0xFF
+    records = TestFixture::ScanAll(index, std::nullopt, TestFixture::ToScanKey(0, false));
+    EXPECT_TRUE(records.empty()) << "cap: " << cap;
+    records = TestFixture::ScanAll(index, std::nullopt, TestFixture::ToScanKey(0, true));
+    ASSERT_EQ(records.size(), 1) << "cap: " << cap;
+    records =
+        TestFixture::ScanAll(index, std::nullopt, TestFixture::ToScanKey(kMaxPartialKey, false));
+    ASSERT_EQ(records.size(), cap - 1) << "cap: " << cap;
+    records = TestFixture::ScanAll(index, std::nullopt,  //
+                                   TestFixture::ToScanKey(kMaxPartialKey, true));
+    ASSERT_EQ(records.size(), cap) << "cap: " << cap;
+  }
+}
+
+/*############################################################################*
+ * Test definitions: key lengths
+ *############################################################################*/
+
+TYPED_TEST(ArtFixture, SingleByteKeysAreSortedAsUnsignedBytes)
+{
+  typename TestFixture::VarIndex index{};
+  std::map<std::string, uint64_t> expected{};
+  for (int64_t b = kMaxPartialKey; b >= 0; --b) {
+    auto key = std::string(1, static_cast<char>(b));
+    TestFixture::Write(index, key, b);
+    expected.emplace(key, b);
+  }
+
+  for (const auto& [key, val] : expected) {
+    EXPECT_EQ(TestFixture::Read(index, key), TestFixture::MakePayload(val));
+  }
+  EXPECT_EQ(TestFixture::ScanAll(index), TestFixture::ToRecords(expected));
+}
+
+TYPED_TEST(ArtFixture, MaxLengthKeysCanBeWritten)
+{
+  typename TestFixture::VarIndex index{};
+  std::map<std::string, uint64_t> expected{};
+  const auto& base = TestFixture::MakeKey(kMaxVarKeySize, 'x');
+  for (auto key : {base, base.substr(0, kMaxVarKeySize - 1),  //
+                   base.substr(0, kMaxVarKeySize - 1) + 'y', 'w' + base.substr(1)}) {
+    const auto val = expected.size();
+    TestFixture::Write(index, key, val);
+    expected.emplace(key, val);
+  }
+
+  for (const auto& [key, val] : expected) {
+    EXPECT_EQ(TestFixture::Read(index, key), TestFixture::MakePayload(val));
+  }
+  EXPECT_EQ(TestFixture::ScanAll(index), TestFixture::ToRecords(expected));
+}
+
+TYPED_TEST(ArtFixture, InvalidKeyLengthsThrowExceptions)
+{
+  typename TestFixture::VarIndex index{};
+  auto key = TestFixture::MakeKey(kMaxVarKeySize + 1);
+  const auto& payload = TestFixture::MakePayload(0);
+
+  EXPECT_THROW(index.Write(key.data(), payload, 0), std::invalid_argument);
+  EXPECT_THROW(index.Write(key.data(), payload, key.size()), std::invalid_argument);
+  EXPECT_THROW(std::ignore = index.Read(key.data(), 0), std::invalid_argument);
+  EXPECT_THROW(std::ignore = index.Read(key.data(), key.size()), std::invalid_argument);
+}
+
+/*############################################################################*
+ * Test definitions: payloads with the most significant bit
+ *############################################################################*/
+
+TEST(ArtPayloadTest, PayloadsWithMSBAreNotMistakenForChildren)
+{
+  ArtFixLen<uint64_t, uint64_t> index{};
+  const std::vector<uint64_t> payloads = {kMSBValue, kAllOnesValue, 0};
+  for (uint64_t key = 0; key < payloads.size(); ++key) {
+    index.Write(key, payloads[key]);
+  }
+
+  for (uint64_t key = 0; key < payloads.size(); ++key) {
+    EXPECT_EQ(index.Read(key), payloads[key]);
+  }
+  uint64_t count = 0;
+  for (auto&& iter = index.Scan(); iter; ++iter, ++count) {
+    EXPECT_EQ(iter.GetKey(), count);
+    EXPECT_EQ(iter.GetPayload(), payloads[count]);
+  }
+  EXPECT_EQ(count, payloads.size());
+
+  EXPECT_EQ(index.Update(2UL, kMSBValue), 0);
+  EXPECT_EQ(index.Delete(2UL), kMSBValue);
+  EXPECT_FALSE(index.Read(2UL));
+}
+
+TEST(ArtPayloadTest, NegativeSignedPayloadsAreReadCorrectly)
+{
+  ArtFixLen<uint64_t, int64_t> index{};
+  const std::vector<int64_t> payloads = {-1, std::numeric_limits<int64_t>::min()};
+  for (uint64_t key = 0; key < payloads.size(); ++key) {
+    index.Write(key, payloads[key]);
+  }
+  for (uint64_t key = 0; key < payloads.size(); ++key) {
+    EXPECT_EQ(index.Read(key), payloads[key]);
+  }
+}
+
+}  // namespace dbgroup::index::art::test

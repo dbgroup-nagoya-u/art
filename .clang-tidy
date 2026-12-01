@@ -117,8 +117,6 @@ CheckOptions:
     value:           llvm
   - key:             modernize-replace-auto-ptr.IncludeStyle
     value:           llvm
-  - key:             misc-include-cleaner.IgnoreHeaders
-    value:           'dbgroup/index/art/component/node\.hpp'
   - key:             modernize-use-nullptr.NullMacros
     value:           'NULL'
 ...

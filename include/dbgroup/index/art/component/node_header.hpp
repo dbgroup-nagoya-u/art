@@ -794,14 +794,23 @@ class NodeHeader
    *##########################################################################*/
 
   /**
-   * @brief Increment the number of records in this node.
+   * @brief Update the number of deleted records in this node.
    *
+   * Node256 accesses its records directly by partial keys and does not leave
+   * deleted records. Thus, for Node256, this function decreases the number of
+   * records instead, so that the empty slots can accept new records.
+   *
+   * @param diff the difference of the number of deleted records.
    */
   constexpr void
   AddDeletedCount(  //
       const int64_t diff)
   {
-    deleted_count_ += diff;
+    if (GetNodeType() == kNode256) {
+      record_count_ -= diff;
+    } else {
+      deleted_count_ += diff;
+    }
   }
 
   /**
@@ -827,6 +836,23 @@ class NodeHeader
       const Payload& payload)
   {
     GetPayloadRef().SetPayload(payload);
+  }
+
+  /**
+   * @brief Move the payload in the header of a given node into this header.
+   *
+   * Note that the payload is not copied, and the given header becomes empty.
+   *
+   * @param node a node whose header payload is moved.
+   */
+  void
+  MovePayloadFrom(  //
+      NodeHeader* node)
+  {
+    payload_ = node->payload_;
+    payload_flag_ = node->payload_flag_;
+    node->payload_.Clear();
+    node->payload_flag_ = 0;
   }
 
   /**
@@ -887,11 +913,14 @@ class NodeHeader
    * @brief Check a given key and the embedded key have the same prefix.
    *
    * Note that a given offset is incremented if the keys have the same prefix.
+   * The given key must have at least one byte after the prefix because a key
+   * that ends at the prefix does not belong to this node (the header payload
+   * corresponds to the partial key in a parent node).
    *
    * @param key an original key.
    * @param key_len the length of the key.
    * @param offset an offset to the start position.
-   * @retval true if the keys have the same prefix.
+   * @retval true if the keys have the same prefix and the given key continues.
    * @retval false otherwise.
    */
   auto
@@ -901,7 +930,7 @@ class NodeHeader
       int64_t& offset) const  //
       -> bool
   {
-    if (key_len - offset >= prefix_.length
+    if (key_len - offset > prefix_.length
         && std::memcmp(&(key[offset]), prefix_.key, prefix_.length) == 0) {
       // the prefix of a given key matches a commpressed key
       offset += prefix_.length;

@@ -159,6 +159,15 @@ class Art
       if (!stack_.empty() && !record_.HasPayload()) {
         ++(*this);
       }
+
+      // an open begin key may be found in the header of a child node
+      if (begin_key && !std::get<2>(*begin_key) && !stack_.empty()) {
+        const auto& [key, key_len, closed] = *begin_key;
+        if (GetKeyLength() == key_len
+            && std::memcmp(key_, ConvertToBinaryData(key), key_len) == 0) {
+          ++(*this);
+        }
+      }
     }
 
     Iterator(Iterator&&) noexcept = default;
@@ -418,7 +427,11 @@ class Art
         if (offset_ + 1 == key_len) {
           // found the search key
           if (closed) break;
-          record_ = Record_t{};  // ignore the current position
+          if (!record_.HasChild()) {
+            record_ = Record_t{};  // ignore the current position
+          }
+          // otherwise, go down to the child because its header may have the
+          // search key (the constructor skips it for open intervals)
           break;
         }
 
@@ -547,7 +560,7 @@ class Art
     const auto* binary_key = ConvertToBinaryData(key);
     auto&& stack = SearchTargetNode(binary_key, key_len);
     auto [node, offset] = stack.back();
-    if (offset < key_len - 1) return false;  // prefix matching failed
+    if (offset < key_len - 1 || offset < node->GetLevel()) return false;  // prefix matching failed
 
     if (offset < key_len) {
       // search a payload in a current node
@@ -745,7 +758,7 @@ class Art
     const auto* binary_key = ConvertToBinaryData(key);
     auto&& stack = SearchTargetNode(binary_key, key_len);
     auto [node, offset] = stack.back();
-    if (offset < key_len - 1) return false;  // prefix matching failed
+    if (offset < key_len - 1 || offset < node->GetLevel()) return false;  // prefix matching failed
 
     if (offset < key_len) {
       // a node may have a payload in its record region
@@ -794,7 +807,7 @@ class Art
     const auto* binary_key = ConvertToBinaryData(key);
     auto&& stack = SearchTargetNode(binary_key, key_len);
     auto [node, offset] = stack.back();
-    if (offset < key_len - 1) return false;  // prefix matching failed
+    if (offset < key_len - 1 || offset < node->GetLevel()) return false;  // prefix matching failed
 
     if (offset < key_len) {
       // a node may have a payload in its record region
@@ -1081,9 +1094,16 @@ class Art
     }
 
     // the current node does not have the same prefix
-    // create a new inner node with a partial-prefix key
+    // create a new inner node with a partial-prefix key, and move the header
+    // payload because it corresponds to the parent's partial key
     const auto match_len = node->GetMatchLengthWithPrefix(key, key_len, offset);
     auto* new_inner = new Node4_t{key, offset, match_len};
+    new_inner->MovePayloadFrom(node);
+
+    // insert the original inner node
+    const auto node_key = node->GetPrefixAt(match_len);
+    node->ReducePrefix(match_len + 1);
+    new_inner->InsertRecord(node_key, node);
 
     // insert new inner/leaf nodes
     offset += match_len;
@@ -1091,13 +1111,12 @@ class Art
     if (offset < key_len) {
       auto* new_node = Node4_t::CreateNodes(key, key_len, offset, payload);
       new_inner->InsertRecord(partial_key, new_node);
+    } else if (partial_key == node_key) {
+      // the key ends at the original node, so embed the payload in its header
+      node->SetPayload(payload);
     } else {
       new_inner->InsertRecord(partial_key, payload);
     }
-
-    // insert the original inner node
-    new_inner->InsertRecord(node->GetPrefixAt(match_len), node);
-    node->ReducePrefix(match_len + 1);
 
     // update a child pointer in the parent node
     stack.pop_back();
