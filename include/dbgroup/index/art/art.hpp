@@ -513,7 +513,7 @@ class Art
      * @retval false otherwise.
      */
     [[nodiscard]]
-    explicit
+    constexpr explicit
     operator bool() const noexcept
     {
       return !stack_.empty();
@@ -525,8 +525,8 @@ class Art
      */
     [[nodiscard]]
     auto
-    operator*() const  //
-        -> std::pair<Key, ReadOnly<Payload>>
+    operator*() const noexcept  //
+        -> std::pair<ReadOnly<Key>, ReadOnly<Payload>>
     {
       return {GetKey(), GetPayload()};
     }
@@ -555,10 +555,14 @@ class Art
      */
     [[nodiscard]]
     auto
-    GetKey() const  //
-        -> Key
+    GetKey() const noexcept  //
+        -> ReadOnly<Key>
     {
-      return ConvertFromBinaryData<Key>(key_);
+      if constexpr (kIsVarKey) {
+        return reinterpret_cast<ReadOnly<Key>>(&(key_[0]));
+      } else {
+        return ConvertFromBinaryData<Key>(key_);
+      }
     }
 
     /**
@@ -568,7 +572,7 @@ class Art
      */
     [[nodiscard]]
     auto
-    GetPayload() const  //
+    GetPayload() const noexcept  //
         -> ReadOnly<Payload>
     {
       if constexpr (kIsVarPay) {
@@ -596,7 +600,7 @@ class Art
      */
     [[nodiscard]]
     auto
-    GetPayloadLength() const  //
+    GetPayloadLength() const noexcept  //
         -> size_t
     {
       return record_.GetPayloadLength();
