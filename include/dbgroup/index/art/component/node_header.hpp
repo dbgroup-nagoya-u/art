@@ -180,7 +180,7 @@ class NodeHeader
   CanShrink() const  //
       -> bool
   {
-    const size_t actual_rec_count = record_count_ - deleted_count_;
+    const auto actual_rec_count = GetLiveRecordCount();
     switch (GetNodeType()) {
       case kNode4:
         return actual_rec_count == 0 && payload_flag_ == 0;
@@ -214,6 +214,17 @@ class NodeHeader
       -> size_t
   {
     return record_count_;
+  }
+
+  /**
+   * @return The number of live records in this node.
+   */
+  [[nodiscard]]
+  constexpr auto
+  GetLiveRecordCount() const  //
+      -> size_t
+  {
+    return record_count_ - deleted_count_;
   }
 
   /**
@@ -572,6 +583,22 @@ class NodeHeader
     }
 
     /**
+     * @return The size of the block allocated for the payload represented by
+     * this word (zero for inlined payloads).
+     */
+    [[nodiscard]]
+    auto
+    GetBlockSize() const  //
+        -> size_t
+    {
+      if constexpr (kIsInline) {
+        return 0;
+      } else {
+        return kBlockHeaderLen + GetPayloadLength();
+      }
+    }
+
+    /**
      * @brief Copy the payload represented by this word into a given buffer.
      *
      * @param out A destination address.
@@ -850,6 +877,18 @@ class NodeHeader
         -> size_t
     {
       return container_.GetPayloadLength();
+    }
+
+    /**
+     * @return The size of the block allocated for the payload in this record
+     * (zero if this record does not have a separately allocated payload).
+     */
+    [[nodiscard]]
+    auto
+    GetBlockSize() const  //
+        -> size_t
+    {
+      return has_payload_ ? container_.GetBlockSize() : 0;
     }
 
     /**

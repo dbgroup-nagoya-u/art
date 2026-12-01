@@ -123,7 +123,18 @@ class Art
    * @brief Destroy the object.
    *
    */
-  ~Art() { DeleteChildren(root_); }
+  ~Art()
+  {
+    TraverseAllNodes(root_, 0, [](Node* node, size_t /*depth*/) {
+      node->Visit([](auto* n) {
+        for (auto [key, record] : *n) {
+          record.ReleasePayload();  // child nodes have already been released
+        }
+      });
+      node->GetPayloadRef().Clear();
+      Node::Delete(node);
+    });
+  }
 
   /*##########################################################################*
    * Public read APIs
@@ -472,6 +483,63 @@ class Art
     if (!CopyPayload(header, old)) return false;
     header.Clear();
     return true;
+  }
+
+  /*##########################################################################*
+   * Public utilities
+   *##########################################################################*/
+
+  /**
+   * @retval 1st: The actual usage of this index.
+   * @retval 2nd: The allocated memory amount for this index.
+   */
+  [[nodiscard]]
+  auto
+  MemoryUsage() const  //
+      -> std::pair<size_t, size_t>
+  {
+    size_t total_used{};
+    size_t total_alloc{};
+    const auto& usage = MemoryUsageDetailed();
+    for (const auto& [used, allocated] : usage) {
+      total_used += used;
+      total_alloc += allocated;
+    }
+    return {total_used, total_alloc};
+  }
+
+  /**
+   * @return The memory usage of each depth (i.e., the root is at zero).
+   * @retval 1st: The actual usage of nodes and payload blocks.
+   * @retval 2nd: The allocated memory amount for nodes and payload blocks.
+   * @note Payloads that are not inlined into nodes (i.e., long or
+   * variable-length payloads) are counted at the depths of their nodes.
+   */
+  [[nodiscard]]
+  auto
+  MemoryUsageDetailed() const  //
+      -> std::vector<std::pair<size_t, size_t>>
+  {
+    std::vector<std::pair<size_t, size_t>> usage{};
+    TraverseAllNodes(root_, 0, [&](Node* node, const size_t depth) {
+      if (usage.size() <= depth) {
+        usage.resize(depth + 1);
+      }
+      auto& [used, allocated] = usage[depth];
+      node->Visit([&](auto* n) {
+        used += n->Usage();
+        allocated += sizeof(*n);
+        for (auto [key, record] : *n) {
+          const auto block_size = record.GetBlockSize();  // zero for child nodes
+          used += block_size;
+          allocated += block_size;
+        }
+      });
+      const auto block_size = node->GetRecord().GetBlockSize();
+      used += block_size;
+      allocated += block_size;
+    });
+    return usage;
   }
 
   /*##########################################################################*
@@ -923,6 +991,34 @@ class Art
    *##########################################################################*/
 
   /**
+   * @brief Visit all the nodes in a subtree in post-order.
+   *
+   * Since child nodes are visited before their parent, a given function can
+   * release each node.
+   *
+   * @tparam Func A class of functions that receive a node and its depth.
+   * @param node A root node of a subtree.
+   * @param depth The depth of the root node.
+   * @param func A function to be called for each node.
+   */
+  template <class Func>
+  static void
+  TraverseAllNodes(  //
+      Node* node,
+      const size_t depth,
+      const Func& func)
+  {
+    node->Visit([&](auto* n) {
+      for (auto [key, record] : *n) {
+        if (record.HasChild()) {
+          TraverseAllNodes(record.GetChild(), depth + 1, func);
+        }
+      }
+    });
+    func(node, depth);
+  }
+
+  /**
    * @brief Search a leaf node by using a given key.
    *
    * Note that if there is no completely matched path with the given key, a
@@ -1032,29 +1128,6 @@ class Art
                                    reinterpret_cast<PayWOPtr*>(&(merged[0])));
     assert(merged_len <= kMaxPaySize);
     record.SetPayload(&(merged[0]), merged_len);
-  }
-
-  /**
-   * @brief Delete child nodes recursively.
-   *
-   * @param node A root node to be deleted.
-   */
-  static void
-  DeleteChildren(  //
-      Node* node)
-  {
-    node->Visit([](auto* n) {
-      for (auto [key, record] : *n) {
-        if (record.HasChild()) {
-          DeleteChildren(record.GetChild());
-        } else {
-          record.ReleasePayload();
-        }
-      }
-    });
-
-    node->GetPayloadRef().Clear();
-    Node::Delete(node);
   }
 
   /*##########################################################################*

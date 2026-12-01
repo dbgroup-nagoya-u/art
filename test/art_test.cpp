@@ -35,6 +35,7 @@
 #include <gtest/gtest.h>
 
 // local sources
+#include "dbgroup/index/art/component/node_4.hpp"
 #include "dbgroup/index/art/utility.hpp"
 
 namespace dbgroup::index
@@ -549,6 +550,69 @@ TYPED_TEST(ArtFixture, WriteAfterDeletingAllPrefixKeysSucceeds)
   auto key = TestFixture::MakeKey(kMaxLen);
   TestFixture::Write(index, key, 0);
   EXPECT_EQ(TestFixture::Read(index, key), TestFixture::MakePayload(0));
+}
+
+/*############################################################################*
+ * Test definitions: memory usage
+ *############################################################################*/
+
+TYPED_TEST(ArtFixture, EmptyIndexUsesOnlyRootNode)
+{
+  typename TestFixture::FixIndex index{};
+  const auto [used, allocated] = index.MemoryUsage();
+  EXPECT_EQ(allocated, sizeof(component::Node4<TypeParam>));
+  EXPECT_GT(used, 0);
+  EXPECT_LE(used, allocated);
+}
+
+TYPED_TEST(ArtFixture, MemoryUsageReflectsWrittenAndDeletedRecords)
+{
+  typename TestFixture::FixIndex index{};
+  const auto empty_usage = index.MemoryUsage();
+  for (uint64_t key = 0; key < kRecNum; ++key) {
+    index.Write(key, TestFixture::MakePayload(key));
+  }
+
+  // the total usage is the sum of the usage of each depth
+  Art<uint64_t, TypeParam> raw_index{};
+  for (uint64_t key = 0; key < kRecNum; ++key) {
+    const auto& payload = TestFixture::MakePayload(key);
+    raw_index.Write(key, sizeof(uint64_t), payload, sizeof(TypeParam));
+  }
+  const auto [used, allocated] = raw_index.MemoryUsage();
+  const auto& detailed = raw_index.MemoryUsageDetailed();
+  EXPECT_GT(detailed.size(), 1);
+  size_t sum_used = 0;
+  size_t sum_alloc = 0;
+  for (const auto& [used_at, alloc_at] : detailed) {
+    EXPECT_LE(used_at, alloc_at);
+    sum_used += used_at;
+    sum_alloc += alloc_at;
+  }
+  EXPECT_EQ(used, sum_used);
+  EXPECT_EQ(allocated, sum_alloc);
+  if constexpr (!IsInlinable<TypeParam>()) {
+    EXPECT_GE(used, kRecNum * sizeof(TypeParam));  // payload blocks are counted
+  }
+
+  // the usage returns to the initial one after deleting all the records
+  EXPECT_EQ(index.MemoryUsage(), raw_index.MemoryUsage());
+  for (uint64_t key = 0; key < kRecNum; ++key) {
+    index.Delete(key);
+  }
+  EXPECT_EQ(index.MemoryUsage(), empty_usage);
+}
+
+TEST(ArtMemoryUsageTest, VariableLengthPayloadBlocksAreCounted)
+{
+  constexpr size_t kPayLen = 100;
+  Art<uint64_t, std::byte*> index{};
+  const auto [empty_used, empty_alloc] = index.MemoryUsage();
+  std::vector<std::byte> payload(kPayLen);
+  index.Write(0UL, sizeof(uint64_t), payload.data(), payload.size());
+  const auto [used, allocated] = index.MemoryUsage();
+  EXPECT_GE(used - empty_used, kPayLen);
+  EXPECT_GE(allocated - empty_alloc, kPayLen);
 }
 
 /*############################################################################*

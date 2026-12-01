@@ -67,6 +67,7 @@ class Node16 : public NodeHeader<Payload>
 
   // header members used in this class
   using Node::AddRecordCount;
+  using Node::GetLiveRecordCount;
   using Node::GetRecordCount;
   using Node::HasCapacity;
 
@@ -144,6 +145,20 @@ class Node16 : public NodeHeader<Payload>
   /*##########################################################################*
    * Public utilities
    *##########################################################################*/
+
+  /**
+   * @return The actual usage of this node.
+   * @note The usage includes the header, payload flags, and live records (i.e.,
+   * partial keys and containers).
+   */
+  [[nodiscard]]
+  auto
+  Usage() const  //
+      -> size_t
+  {
+    return sizeof(Node) + sizeof(payload_flags_)
+           + GetLiveRecordCount() * (sizeof(uint8_t) + sizeof(Container));
+  }
 
   /**
    * @brief Search records by using a given key.

@@ -59,6 +59,7 @@ class Node48 : public NodeHeader<Payload>
 
   // header members used in this class
   using Node::AddRecordCount;
+  using Node::GetLiveRecordCount;
   using Node::GetRecordCount;
   using Node::HasCapacity;
 
@@ -137,6 +138,20 @@ class Node48 : public NodeHeader<Payload>
   /*##########################################################################*
    * Public utilities
    *##########################################################################*/
+
+  /**
+   * @return The actual usage of this node.
+   * @note The usage includes the header, the index array, payload flags, and
+   * live records (i.e., containers).
+   */
+  [[nodiscard]]
+  auto
+  Usage() const  //
+      -> size_t
+  {
+    return sizeof(Node) + sizeof(indexes_) + sizeof(payload_flags_)
+           + GetLiveRecordCount() * sizeof(Container);
+  }
 
   /**
    * @brief Search records by using a given key.
