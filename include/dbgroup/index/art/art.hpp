@@ -23,6 +23,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -130,18 +131,7 @@ class Art
    * @brief Destroy the object.
    *
    */
-  ~Art()
-  {
-    TraverseAllNodes(root_, 0, [](Node* node, size_t /*depth*/) {
-      node->Visit([](auto* n) {
-        for (auto [key, record] : *n) {
-          record.ReleasePayload();  // child nodes have already been released
-        }
-      });
-      node->GetPayloadRef().Clear();
-      Node::Delete(node);
-    });
-  }
+  ~Art() { DeleteTree(root_); }
 
   /*##########################################################################*
    * Public read APIs
@@ -531,7 +521,8 @@ class Art
    * @throws std::logic_error if this index is not empty.
    * @note For variable-length payloads, each entry must be a tuple of a key, a
    * payload, the length of the key, and the length of the payload. If an
-   * exception is thrown, this index remains empty.
+   * exception is thrown, this index remains empty and the nodes constructed so
+   * far are released.
    */
   template <class Entry>
   void
@@ -1612,6 +1603,26 @@ class Art
    *##########################################################################*/
 
   /**
+   * @brief Release all the nodes and payloads in a subtree.
+   *
+   * @param node The root node of a subtree.
+   */
+  static void
+  DeleteTree(  //
+      Node* node)
+  {
+    TraverseAllNodes(node, 0, [](Node* n, size_t /*depth*/) {
+      n->Visit([](auto* actual) {
+        for (auto [key, record] : *actual) {
+          record.ReleasePayload();  // child nodes have already been released
+        }
+      });
+      n->GetPayloadRef().Clear();
+      Node::Delete(n);
+    });
+  }
+
+  /**
    * @brief Visit all the nodes in a subtree in post-order.
    *
    * Since child nodes are visited before their parent, a given function can
@@ -1986,14 +1997,26 @@ class Art
       const auto pos = depth + component::kMaxPrefixLen;
       const auto partial_key = first[pos];
       auto* top = new Node4{first, depth, component::kMaxPrefixLen};
-      top->InsertRecord(partial_key, BuildNode(entries, keys, begin, end, pos + 1));
+      Node* child{};
+      try {
+        child = BuildNode(entries, keys, begin, end, pos + 1);
+      } catch (...) {
+        Node::Delete(top);
+        throw;
+      }
+      top->InsertRecord(partial_key, child);
       node = top;
     } else {
       node = BuildRecords(entries, keys, begin, end, depth, len);
     }
 
     if (has_header) {
-      node->GetPayloadRef().Move(MakePayloadRecord(entries, keys, header_pos));
+      try {
+        node->GetPayloadRef().Move(MakePayloadRecord(entries, keys, header_pos));
+      } catch (...) {
+        DeleteTree(node);
+        throw;
+      }
     }
     return node;
   }
@@ -2036,33 +2059,25 @@ class Art
     }
 
     // create a node before building subtrees because they consume keys
+    std::vector<Node*> children(groups.size(), nullptr);
+    std::vector<Record> records(groups.size());
     auto* node = CreateNode(groups.size(), keys.Get(begin), depth, prefix_len);
 
     // construct records (in parallel if required)
-    std::vector<Node*> children(groups.size(), nullptr);
-    std::vector<Record> records(groups.size());
-    auto build = [&](const size_t id, const size_t step) {
-      for (size_t i = id; i < groups.size(); i += step) {
-        const auto [partial_key, g_begin, g_end] = groups[i];
-        if (g_end - g_begin == 1 && keys.GetLength(g_begin) == pos + 1) {
-          records[i] = MakePayloadRecord(entries, keys, g_begin);
-        } else {
-          children[i] = BuildNode(entries, keys, g_begin, g_end, pos + 1);
+    try {
+      BuildChildren(entries, keys, groups, pos, thread_num, children, records);
+    } catch (...) {
+      // release the subtrees and payloads constructed so far
+      for (auto* child : children) {
+        if (child) {
+          DeleteTree(child);
         }
       }
-    };
-    if (thread_num <= 1 || groups.size() <= 1) {
-      build(0, 1);
-    } else {
-      const auto worker_num = std::min(thread_num, groups.size());
-      std::vector<std::thread> workers{};
-      workers.reserve(worker_num);
-      for (size_t id = 0; id < worker_num; ++id) {
-        workers.emplace_back(build, id, worker_num);
+      for (auto&& record : records) {
+        record.ReleasePayload();
       }
-      for (auto&& worker : workers) {
-        worker.join();
-      }
+      Node::Delete(node);
+      throw;
     }
 
     // insert the records into the node
@@ -2075,6 +2090,84 @@ class Art
       }
     }
     return node;
+  }
+
+  /**
+   * @brief Construct the child nodes and payload records of a node.
+   *
+   * If `thread_num` is greater than one, this function constructs them with
+   * multiple threads. If any thread throws an exception, this function
+   * rethrows it after all the threads finish. Note that the records
+   * constructed so far remain in the given vectors so that a caller can
+   * release them.
+   *
+   * @tparam Entry A container of a key/payload pair.
+   * @param entries All entries for bulkload.
+   * @param keys The binary keys of the entries.
+   * @param groups Entry groups (i.e., partial keys and their begin/end
+   * positions).
+   * @param pos The position of the partial keys in the binary keys.
+   * @param thread_num The number of threads for constructing subtrees.
+   * @param children The output vector of child nodes.
+   * @param records The output vector of payload records.
+   */
+  template <class Entry>
+  static void
+  BuildChildren(  //
+      const std::vector<Entry>& entries,
+      BinaryKeys& keys,
+      const std::vector<std::tuple<uint8_t, size_t, size_t>>& groups,
+      const size_t pos,
+      const size_t thread_num,
+      std::vector<Node*>& children,
+      std::vector<Record>& records)
+  {
+    auto build = [&](const size_t id, const size_t step) {
+      for (size_t i = id; i < groups.size(); i += step) {
+        const auto [partial_key, g_begin, g_end] = groups[i];
+        if (g_end - g_begin == 1 && keys.GetLength(g_begin) == pos + 1) {
+          records[i] = MakePayloadRecord(entries, keys, g_begin);
+        } else {
+          children[i] = BuildNode(entries, keys, g_begin, g_end, pos + 1);
+        }
+      }
+    };
+    if (thread_num <= 1 || groups.size() <= 1) {
+      build(0, 1);
+      return;
+    }
+
+    // construct subtrees with worker threads
+    const auto worker_num = std::min(thread_num, groups.size());
+    std::vector<std::exception_ptr> errors(worker_num);
+    std::vector<std::thread> workers{};
+    std::exception_ptr error{};
+    try {
+      workers.reserve(worker_num);
+      for (size_t id = 0; id < worker_num; ++id) {
+        workers.emplace_back([&, id] {
+          try {
+            build(id, worker_num);
+          } catch (...) {
+            errors[id] = std::current_exception();
+          }
+        });
+      }
+    } catch (...) {
+      error = std::current_exception();  // failed to create a thread
+    }
+
+    for (auto&& worker : workers) {
+      worker.join();
+    }
+    for (auto&& e : errors) {
+      if (!error && e) {
+        error = e;
+      }
+    }
+    if (error) {
+      std::rethrow_exception(error);
+    }
   }
 
   /**

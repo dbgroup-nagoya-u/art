@@ -36,4 +36,11 @@ endfunction()
 
 # add unit tests to build targets
 ADD_DBGROUP_TEST("art_test")
+ADD_DBGROUP_TEST("bulkload_failure_test")
 ADD_DBGROUP_TEST("single_thread_test")
+
+# the failure-injection test replaces the global allocation functions, which
+# conflict with those of AddressSanitizer (leaks are still detected)
+set_tests_properties(bulkload_failure_test PROPERTIES
+  ENVIRONMENT "ASAN_OPTIONS=alloc_dealloc_mismatch=0"
+)
