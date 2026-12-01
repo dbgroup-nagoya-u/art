@@ -26,7 +26,6 @@
 #include <tuple>
 #include <type_traits>
 #include <utility>
-#include <variant>
 #include <vector>
 
 // our libraries
@@ -73,10 +72,7 @@ class Art
   using Node16_t = component::Node16<Payload>;
   using Node48_t = component::Node48<Payload>;
   using Node256_t = component::Node256<Payload>;
-  using Iter_v = std::variant<typename Node4_t::Iterator,
-                              typename Node16_t::Iterator,
-                              typename Node48_t::Iterator,
-                              typename Node256_t::Iterator>;
+  using NodeIter_t = component::NodeIterator<Payload>;
   using Stack_t = std::vector<std::pair<Node_t*, size_t>>;
 
   /*##########################################################################*
@@ -113,7 +109,7 @@ class Art
      * Type aliases
      *########################################################################*/
 
-    using IterStack_t = std::vector<std::pair<Node_t*, Iter_v>>;
+    using IterStack_t = std::vector<NodeIter_t>;
 
    public:
     /*########################################################################*
@@ -154,7 +150,7 @@ class Art
         SearchTargetNode(root, static_cast<int64_t>(key_len), closed);
       } else {
         // if the begin key is null, the iterator begins from a root node
-        stack_.emplace_back(root, GetEmptyIterator(root));
+        stack_.emplace_back(root);
         container_ = root->GetContainer();
         offset_ = -1;
       }
@@ -283,24 +279,25 @@ class Art
     void
     Forward()
     {
-      auto&& [node, iter] = stack_.back();
       if (container_.HasChild()) {  // NOLINT
         // go down to the next level
         auto* child = container_.GetChild();  // NOLINT
         container_ = child->GetContainer();
         if (CompareWithEndKey(offset_) < 0) {
           // keep parent nodes for backtracking
-          stack_.emplace_back(child, GetEmptyIterator(child));
+          stack_.emplace_back(child);
         } else {
           // this path is on the rightmost of a scan range, so just go down
-          stack_.front() = std::make_pair(child, GetEmptyIterator(child));
+          stack_.front() = NodeIter_t{child};
         }
         // stop at the header position because it may include a payload
         return;
       }
 
-      if (IterIsOnHeader(iter)) {
+      auto* iter = &stack_.back();
+      if (iter->IsEmpty()) {
         // if a current position is the header of the rightmost nodes, check a prefix
+        auto* node = iter->GetNode();
         if (has_end_key_ && stack_.size() == 1) {
           const auto cmp = node->PrefixCmp(end_key_, end_key_len_);
           if (cmp > 0) {  // a current position exceeds the end key
@@ -317,109 +314,21 @@ class Art
       }
 
       // forward the iterator
-      ForwardIter(iter);
-      while (IterIsEnd(iter)) {
+      ++(*iter);
+      while (iter->IsEnd()) {
         // backtrack to the upper level
         stack_.pop_back();
         if (stack_.empty()) return;  // scanning has finished
-        std::tie(node, iter) = stack_.back();
-        offset_ = node->GetLevel();
-        ForwardIter(iter);
+        iter = &stack_.back();
+        offset_ = iter->GetNode()->GetLevel();
+        ++(*iter);
       }
 
       // update a current record and check the end condition
-      GetRecordFrom(iter);
-      stack_.back().second = std::move(iter);
+      GetRecordFrom(*iter);
       if (CompareWithEndKey(offset_) > 0) {
         stack_.clear();  // a current position exceeds the end key
       }
-    }
-
-    /*########################################################################*
-     * Internal wrappers for iterators
-     *########################################################################*/
-
-    /**
-     * @brief Create an iterator based on a search key.
-     *
-     * Note that if a target node does not have a search key, the position of an
-     * iterator moves to the next record.
-     *
-     * @param node a node to be iterated.
-     * @param partial_key a search key.
-     * @param closed a flag for indicating closed-interval.
-     * @return an iterator that indicates the position of a search key.
-     */
-    static auto
-    GetIterator(  //
-        Node_t* node,
-        const uint8_t partial_key,
-        const bool closed)  //
-        -> Iter_v
-    {
-      return node->Visit([&](auto* n) { return Iter_v{n->GetIterator(partial_key, closed)}; });
-    }
-
-    /**
-     * @param node a node to be iterated.
-     * @return an iterator that indicates the begin position of a record region.
-     */
-    static auto
-    GetBeginIterator(  //
-        Node_t* node)  //
-        -> Iter_v
-    {
-      return node->Visit([](auto* n) { return Iter_v{n->begin()}; });
-    }
-
-    /**
-     * @param node a node to be iterated.
-     * @return an iterator that indicates a header of the node.
-     */
-    static auto
-    GetEmptyIterator(  //
-        Node_t* node)  //
-        -> Iter_v
-    {
-      return node->Visit([](auto* n) { return Iter_v{n->GetEmptyIterator()}; });
-    }
-
-    /**
-     * @brief Forward a given iterator to the next position.
-     *
-     * @param iter the internal iterator of a current position.
-     */
-    static void
-    ForwardIter(  //
-        Iter_v& iter)
-    {
-      std::visit([](auto&& it) { ++it; }, iter);
-    }
-
-    /**
-     * @param iter the internal iterator of a current position.
-     * @retval true if the internal iterator reaches its end position.
-     * @retval false otherwise.
-     */
-    static auto
-    IterIsEnd(               //
-        const Iter_v& iter)  //
-        -> bool
-    {
-      return std::visit([](const auto& it) { return it.IsEnd(); }, iter);
-    }
-
-    /**
-     * @param iter the internal iterator of a current position.
-     * @retval true if the iterator indicates a header.
-     * @retval false otherwise.
-     */
-    static auto
-    IterIsOnHeader(          //
-        const Iter_v& iter)  //
-        -> bool
-    {
-      return std::visit([](const auto& it) { return it.IsEmpty(); }, iter);
     }
 
     /**
@@ -429,13 +338,13 @@ class Art
      */
     void
     GetRecordFrom(  //
-        const Iter_v& iter)
+        const NodeIter_t& iter)
     {
-      if (IterIsEnd(iter)) {
+      if (iter.IsEnd()) {
         container_ = Container{};
         return;
       }
-      std::visit([&](const auto& it) { std::tie(key_[offset_], container_) = *it; }, iter);
+      std::tie(key_[offset_], container_) = *iter;
     }
 
     /*########################################################################*
@@ -494,18 +403,15 @@ class Art
         node->CopyPrefixTo(key_, offset_);
         if (p_cmp > 0 || offset_ >= key_len) {
           // the prefix exceeds the begin key
-          auto&& iter = GetBeginIterator(node);
-          GetRecordFrom(iter);  // update key_ and container_
-          stack.emplace_back(node, std::move(iter));
+          GetRecordFrom(stack.emplace_back(node, 0));  // update key_ and container_
           break;
         }
 
         // the current node has the same prefix, so search a record region
         const auto partial_key = key_[offset_];
-        auto&& iter = GetIterator(node, partial_key, kClosed);
-        const auto is_end = IterIsEnd(iter);
+        const auto& iter = stack.emplace_back(node, partial_key, kClosed);
+        const auto is_end = iter.IsEnd();
         GetRecordFrom(iter);  // update key_ and container_
-        stack.emplace_back(node, std::move(iter));
 
         // check a current record
         if (is_end || key_[offset_] > partial_key) break;  // exceed the search key
@@ -529,13 +435,14 @@ class Art
       // compare the current path with the end key and remove useless nodes
       if (has_end_key_) {
         size_t offset = 0;
-        for (auto&& [node, iter] : stack) {
+        for (auto&& iter : stack) {
           if (!stack_.empty()) {
             // parents' prefix is smaller than the end key, so copy all the remaining nodes
-            stack_.emplace_back(node, std::move(iter));
+            stack_.emplace_back(std::move(iter));
             continue;
           }
 
+          const auto* node = iter.GetNode();
           offset += node->GetPrefixLength();
           const auto p_cmp = node->PrefixCmp(end_key_, end_key_len_);
           const auto r_cmp = CompareWithEndKey(offset++);
@@ -543,11 +450,11 @@ class Art
             // the prefix is larger than the end key
             break;
           }
-          if (p_cmp < 0 || r_cmp < 0 || &iter == &stack.back().second) {
+          if (p_cmp < 0 || r_cmp < 0 || &iter == &stack.back()) {
             // the prefix is smaller than the end key (or the current record matches the
             // closed end key in the bottom node), so the partial tree is to be scanned
             has_end_key_ = p_cmp == 0;
-            stack_.emplace_back(node, std::move(iter));
+            stack_.emplace_back(std::move(iter));
             continue;
           }
           // the prefix is the same with the end key, so we can ignore a current node in scanning
