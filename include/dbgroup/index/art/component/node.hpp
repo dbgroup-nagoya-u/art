@@ -43,73 +43,73 @@ namespace dbgroup::index::art::component
  * Utilities dispatched to each node type
  *############################################################################*/
 
-template <class Payload>
+template <class Payload, class Lock>
 template <class Func>
 auto
-NodeHeader<Payload>::Visit(  //
-    const Func& func)        //
+NodeHeader<Payload, Lock>::Visit(  //
+    const Func& func)              //
     -> decltype(auto)
 {
   switch (GetNodeType()) {
     case kNode4:
-      return func(static_cast<Node4<Payload>*>(this));
+      return func(static_cast<Node4<Payload, Lock>*>(this));
     case kNode16:
-      return func(static_cast<Node16<Payload>*>(this));
+      return func(static_cast<Node16<Payload, Lock>*>(this));
     case kNode48:
-      return func(static_cast<Node48<Payload>*>(this));
+      return func(static_cast<Node48<Payload, Lock>*>(this));
     case kNode256:
     default:  // node types are represented by two bits
-      return func(static_cast<Node256<Payload>*>(this));
+      return func(static_cast<Node256<Payload, Lock>*>(this));
   }
 }
 
-template <class Payload>
+template <class Payload, class Lock>
 auto
-NodeHeader<Payload>::SearchRecord(  //
-    const uint8_t partial_key)      //
+NodeHeader<Payload, Lock>::SearchRecord(  //
+    const uint8_t partial_key)            //
     -> RecordRef
 {
   return Visit([&](auto* n) { return n->SearchRecord(partial_key); });
 }
 
-template <class Payload>
+template <class Payload, class Lock>
 template <class T>
 void
-NodeHeader<Payload>::InsertRecord(  //
+NodeHeader<Payload, Lock>::InsertRecord(  //
     const uint8_t key,
     const T& payload)
 {
   Visit([&](auto* n) { n->InsertRecord(key, payload); });
 }
 
-template <class Payload>
+template <class Payload, class Lock>
 void
-NodeHeader<Payload>::UpdateChild(  //
+NodeHeader<Payload, Lock>::UpdateChild(  //
     const uint8_t key,
     NodeHeader* child)
 {
   Visit([&](auto* n) { n->UpdateChild(key, child); });
 }
 
-template <class Payload>
+template <class Payload, class Lock>
 auto
-NodeHeader<Payload>::Expand()  //
+NodeHeader<Payload, Lock>::Expand()  //
     -> NodeHeader*
 {
   return Visit([](auto* n) { return n->Expand(); });
 }
 
-template <class Payload>
+template <class Payload, class Lock>
 auto
-NodeHeader<Payload>::Shrink()  //
+NodeHeader<Payload, Lock>::Shrink()  //
     -> NodeHeader*
 {
   return Visit([](auto* n) { return n->Shrink(); });
 }
 
-template <class Payload>
+template <class Payload, class Lock>
 void
-NodeHeader<Payload>::Delete(  //
+NodeHeader<Payload, Lock>::Delete(  //
     NodeHeader* node)
 {
   node->Visit([](auto* n) { delete n; });
@@ -126,20 +126,21 @@ NodeHeader<Payload>::Delete(  //
  * and casts the buffer by the type tag of the node to dispatch operations.
  *
  * @tparam Payload A payload class to be retained.
+ * @tparam Lock A class for locking each node.
  */
-template <class Payload>
+template <class Payload, class Lock>
 class NodeIterator
 {
   /*##########################################################################*
    * Type aliases
    *##########################################################################*/
 
-  using Record = typename NodeHeader<Payload>::Record;
-  using Node = NodeHeader<Payload>;
-  using Iter4 = typename Node4<Payload>::Iterator;
-  using Iter16 = typename Node16<Payload>::Iterator;
-  using Iter48 = typename Node48<Payload>::Iterator;
-  using Iter256 = typename Node256<Payload>::Iterator;
+  using Record = typename NodeHeader<Payload, Lock>::Record;
+  using Node = NodeHeader<Payload, Lock>;
+  using Iter4 = typename Node4<Payload, Lock>::Iterator;
+  using Iter16 = typename Node16<Payload, Lock>::Iterator;
+  using Iter48 = typename Node48<Payload, Lock>::Iterator;
+  using Iter256 = typename Node256<Payload, Lock>::Iterator;
 
  public:
   /*##########################################################################*
@@ -388,15 +389,16 @@ class NodeIterator
  * into the buffer.
  *
  * @tparam Payload A payload class to be retained.
+ * @tparam Lock A class for locking each node.
  */
-template <class Payload>
+template <class Payload, class Lock>
 class NodeSnapshot
 {
   /*##########################################################################*
    * Type aliases
    *##########################################################################*/
 
-  using Node = NodeHeader<Payload>;
+  using Node = NodeHeader<Payload, Lock>;
 
  public:
   /*##########################################################################*
@@ -509,14 +511,14 @@ class NodeSnapshot
    *##########################################################################*/
 
   // nodes are implicitly created in snapshots by std::memcpy
-  static_assert(std::is_trivially_default_constructible_v<Node4<Payload>>
-                && std::is_trivially_destructible_v<Node4<Payload>>);
-  static_assert(std::is_trivially_default_constructible_v<Node16<Payload>>
-                && std::is_trivially_destructible_v<Node16<Payload>>);
-  static_assert(std::is_trivially_default_constructible_v<Node48<Payload>>
-                && std::is_trivially_destructible_v<Node48<Payload>>);
-  static_assert(std::is_trivially_default_constructible_v<Node256<Payload>>
-                && std::is_trivially_destructible_v<Node256<Payload>>);
+  static_assert(std::is_trivially_default_constructible_v<Node4<Payload, Lock>>
+                && std::is_trivially_destructible_v<Node4<Payload, Lock>>);
+  static_assert(std::is_trivially_default_constructible_v<Node16<Payload, Lock>>
+                && std::is_trivially_destructible_v<Node16<Payload, Lock>>);
+  static_assert(std::is_trivially_default_constructible_v<Node48<Payload, Lock>>
+                && std::is_trivially_destructible_v<Node48<Payload, Lock>>);
+  static_assert(std::is_trivially_default_constructible_v<Node256<Payload, Lock>>
+                && std::is_trivially_destructible_v<Node256<Payload, Lock>>);
 
   /*##########################################################################*
    * Internal member variables

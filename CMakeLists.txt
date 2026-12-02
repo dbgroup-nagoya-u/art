@@ -54,6 +54,14 @@ if(NOT TARGET dbgroup::${PROJECT_NAME})
   )
   FetchContent_MakeAvailable(cpp-utility)
 
+  # use our local GC
+  FetchContent_Declare(
+    memory-manager
+    GIT_REPOSITORY "https://github.com/dbgroup-nagoya-u/memory-manager"
+    GIT_TAG "a448a50ea17cb9d9324dcf641e1e2ac4ae123604" # v0.8.0
+  )
+  FetchContent_MakeAvailable(memory-manager)
+
   #----------------------------------------------------------------------------#
   # Build targets
   #----------------------------------------------------------------------------#
@@ -73,6 +81,7 @@ if(NOT TARGET dbgroup::${PROJECT_NAME})
   )
   target_link_libraries(${PROJECT_NAME} INTERFACE
     dbgroup::cpp_utility
+    dbgroup::memory_manager
   )
 
   #----------------------------------------------------------------------------#

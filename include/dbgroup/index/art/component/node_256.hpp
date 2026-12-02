@@ -31,26 +31,27 @@ namespace dbgroup::index::art::component
 {
 
 // forward declarations for node expansion/shrink
-template <class Payload>
+template <class Payload, class Lock>
 class Node48;
 
 /**
  * @brief A class for representing nodes with a capacity of 256.
  *
  * @tparam Payload A payload class to be retained.
+ * @tparam Lock A class for locking each node.
  */
-template <class Payload>
-class Node256 : public NodeHeader<Payload>
+template <class Payload, class Lock>
+class Node256 : public NodeHeader<Payload, Lock>
 {
   /*##########################################################################*
    * Type aliases
    *##########################################################################*/
 
-  using Node = NodeHeader<Payload>;
+  using Node = NodeHeader<Payload, Lock>;
   using Container = typename Node::Container;
   using Record = typename Node::Record;
   using RecordRef = typename Node::RecordRef;
-  using Smaller = Node48<Payload>;
+  using Smaller = Node48<Payload, Lock>;
 
   // header members used in this class
   using Node::AddRecordCount;

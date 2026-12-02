@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <map>
+#include <memory>
 #include <new>
 #include <string>
 #include <tuple>
@@ -30,8 +31,12 @@
 // external libraries
 #include <gtest/gtest.h>
 
+// our libraries
+#include <dbgroup/memory/epoch_based_gc.hpp>
+
 // local sources
 #include "dbgroup/index/art/art.hpp"
+#include "dbgroup/index/art/utility.hpp"
 
 /*############################################################################*
  * Allocation functions with failure injection
@@ -176,6 +181,11 @@ TEST(BulkloadFailureTest, FailedBulkloadKeepsIndexEmptyAndReleasesMemory)
     entries.emplace_back(buf.data(), Payload{val, val}, buf.size());
   }
 
+  // share a garbage collector so that its threads are not created for each
+  // index (i.e., they do not allocate memory during failure injection)
+  using GC = ::dbgroup::memory::EpochBasedGC<Block<Payload>>;
+  auto gc = std::make_shared<GC>();
+
   auto verify = [&](ArtFixLen<char*, Payload>& index) {
     for (const auto& [key, payload, key_len] : entries) {
       ASSERT_EQ(index.Read(key, key_len), payload);
@@ -184,7 +194,7 @@ TEST(BulkloadFailureTest, FailedBulkloadKeepsIndexEmptyAndReleasesMemory)
 
   for (const size_t thread_num : {1UL, 4UL}) {
     for (size_t target = 1;; ++target) {
-      ArtFixLen<char*, Payload> index{};
+      ArtFixLen<char*, Payload> index{gc};
       const auto empty_usage = index.MemoryUsage();
 
       // inject a failure into the target allocation

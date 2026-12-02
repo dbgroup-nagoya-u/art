@@ -36,6 +36,11 @@
 // our libraries
 #include <dbgroup/index/fix_len_wrapper.hpp>
 #include <dbgroup/index/utility.hpp>
+#include <dbgroup/lock/omcs_lock.hpp>
+#include <dbgroup/lock/utility.hpp>
+#include <dbgroup/memory/epoch_based_gc.hpp>
+#include <dbgroup/memory/utility.hpp>
+#include <dbgroup/thread/epoch_guard.hpp>
 
 // local sources
 #include "dbgroup/index/art/component/common.hpp"
@@ -57,14 +62,26 @@ namespace dbgroup::index::art
  *
  * @tparam Key A class of stored keys.
  * @tparam Payload A class of stored payloads.
+ * @tparam GC A garbage collector for releasing nodes and payloads.
+ * @tparam Lock A class for locking each node.
  * @tparam Delta A class for representing delta updates.
  * @note By default, only `std::byte *` keys and payloads are treated as
  * variable-length data (specialize `::dbgroup::index::IsVarLenData` for other
  * types). Fixed-length payloads of at most eight bytes are embedded into nodes,
  * and the other payloads are allocated separately.
- * @note The APIs of this class are not thread-safe.
+ * @note Nodes and variable-length payloads are released (not reused) after GC,
+ * and only the blocks of fixed-length payloads are reused.
+ * @note The APIs of this class are not thread-safe yet. While concurrency
+ * control is being introduced, the scan, write, upsert, update, and delete
+ * APIs are disabled.
  */
-template <class Key, class Payload, class Delta = Payload>
+template <class Key,
+          class Payload,
+          class GC = std::conditional_t<IsInlinable<Payload>() || IsVarLenData<Payload>(),
+                                        ::dbgroup::memory::EpochBasedGC<>,
+                                        ::dbgroup::memory::EpochBasedGC<Block<Payload>>>,
+          ::dbgroup::lock::OptimisticallyLockable Lock = ::dbgroup::lock::OMCSLock,
+          class Delta = Payload>
 class Art
 {
   /*##########################################################################*
@@ -72,17 +89,18 @@ class Art
    *##########################################################################*/
 
   using ScanKey = std::optional<std::tuple<Key, size_t, bool>>;
+  using GCGuard = ::dbgroup::thread::EpochGuard;
   using NodeType = component::NodeType;
-  using Node = component::NodeHeader<Payload>;
+  using Node = component::NodeHeader<Payload, Lock>;
   using Record = typename Node::Record;
   using RecordRef = typename Node::RecordRef;
   using PayWOPtr = WOPtr<Payload>;
-  using Node4 = component::Node4<Payload>;
-  using Node16 = component::Node16<Payload>;
-  using Node48 = component::Node48<Payload>;
-  using Node256 = component::Node256<Payload>;
-  using NodeIter = component::NodeIterator<Payload>;
-  using NodeSnapshot = component::NodeSnapshot<Payload>;
+  using Node4 = component::Node4<Payload, Lock>;
+  using Node16 = component::Node16<Payload, Lock>;
+  using Node48 = component::Node48<Payload, Lock>;
+  using Node256 = component::Node256<Payload, Lock>;
+  using NodeIter = component::NodeIterator<Payload, Lock>;
+  using NodeSnapshot = component::NodeSnapshot<Payload, Lock>;
   using Stack = std::vector<std::pair<Node*, size_t>>;
 
  public:
@@ -114,8 +132,29 @@ class Art
   /**
    * @brief Construct a new adaptive radix tree.
    *
+   * @param gc_interval_ms The interval of garbage collection in milliseconds
+   * (default: `kDefaultGCTime`).
+   * @param gc_thread_num The number of worker threads for garbage collection
+   * (default: `kDefaultGCThreadNum`).
    */
-  Art() = default;
+  explicit Art(  //
+      const size_t gc_interval_ms = kDefaultGCTime,
+      const size_t gc_thread_num = kDefaultGCThreadNum)
+      : gc_{std::make_shared<GC>(gc_interval_ms, gc_thread_num)}
+  {
+  }
+
+  /**
+   * @brief Construct a new adaptive radix tree.
+   *
+   * @param gc A garbage collector shared with other indexes.
+   * @throws std::invalid_argument if the garbage collector is `nullptr`.
+   */
+  explicit Art(  //
+      std::shared_ptr<GC> gc)
+      : gc_{VerifyGC(std::move(gc))}
+  {
+  }
 
   Art(const Art&) = delete;
   Art(Art&&) = delete;
@@ -157,6 +196,7 @@ class Art
       -> bool
   {
     VerifyKeyLength(key_len);
+    const auto gc_grd = gc_->CreateEpochGuard();
     const auto* binary_key = ConvertToBinaryData(key);
     auto&& stack = SearchTargetNode(binary_key, key_len);
     auto [node, offset] = stack.back();
@@ -174,144 +214,9 @@ class Art
     return CopyPayload(node->GetPayloadRef(), out);
   }
 
-  /**
-   * @brief Perform a range scan in forward order with given keys.
-   *
-   * @param begin_key A pair of a begin key and its openness (true=closed).
-   * @param end_key A pair of an end key and its openness (true=closed).
-   * @return An iterator for accessing the records in forward order.
-   * @throws std::invalid_argument if the length of a given key is invalid.
-   */
-  [[nodiscard]]
-  auto
-  Scan(  //
-      const ScanKey& begin_key = std::nullopt,
-      const ScanKey& end_key = std::nullopt)  //
-      -> Iterator<true>
-  {
-    VerifyScanKeys(begin_key, end_key);
-    return Iterator<true>{begin_key, end_key, root_};
-  }
-
-  /**
-   * @brief Perform a range scan in backward order with given keys.
-   *
-   * @param begin_key A pair of a begin key and its openness (true=closed).
-   * @param end_key A pair of an end key and its openness (true=closed).
-   * @return An iterator for accessing the records in backward order.
-   * @throws std::invalid_argument if the length of a given key is invalid.
-   */
-  [[nodiscard]]
-  auto
-  ScanBackward(  //
-      const ScanKey& begin_key = std::nullopt,
-      const ScanKey& end_key = std::nullopt)  //
-      -> Iterator<false>
-  {
-    VerifyScanKeys(begin_key, end_key);
-    return Iterator<false>{begin_key, end_key, root_};
-  }
-
   /*##########################################################################*
    * Public write APIs
    *##########################################################################*/
-
-  /**
-   * @brief Write (i.e., put) a given key/payload pair.
-   *
-   * @param key A target key.
-   * @param key_len The length of a target key.
-   * @param payload A target payload.
-   * @param pay_len The length of a target payload.
-   * @param merger A function for merging payloads.
-   * @throws std::invalid_argument if the key or payload length is invalid.
-   * @note This function is the alias of `Upsert`.
-   */
-  void
-  Write(  //
-      const Key& key,
-      const size_t key_len,
-      const Payload& payload,
-      const size_t pay_len,
-      Merger<Payload, Payload> merger = nullptr)
-  {
-    Upsert(key, key_len, payload, pay_len, nullptr, merger);
-  }
-
-  /**
-   * @brief Upsert (update or insert) a given key/payload pair.
-   *
-   * @param[in] key A target key.
-   * @param[in] key_len The length of a target key.
-   * @param[in] payload A target payload.
-   * @param[in] pay_len The length of a target payload.
-   * @param[out] old A buffer for storing a previous payload (ignored if
-   * nullptr).
-   * @param[in] merger A function for merging payloads.
-   * @retval true if an existing record is updated.
-   * @retval false if a new record is inserted.
-   * @throws std::invalid_argument if the key or payload length is invalid.
-   */
-  auto
-  Upsert(  //
-      const Key& key,
-      const size_t key_len,
-      const Payload& payload,
-      const size_t pay_len,
-      PayloadBuf* const old = nullptr,
-      Merger<Payload, Payload> merger = nullptr)  //
-      -> bool
-  {
-    VerifyKeyLength(key_len);
-    VerifyPayloadLength(pay_len);
-    const auto* binary_key = ConvertToBinaryData(key);
-    const void* src = GetSrcAddr(payload);
-    RecordRef record{};
-    auto&& stack = SearchTargetNode(binary_key, key_len, &record);
-    auto [node, offset] = stack.back();
-    if (offset < key_len - 1 || offset < node->GetLevel()) {
-      // prefix matching failed
-      InsertNewNodes(stack, record, binary_key, key_len, Record::FromPayload(src, pay_len));
-      return false;
-    }
-
-    if (offset < key_len) {
-      // a node may have a payload in its record region
-      const auto partial_key = binary_key[offset];
-      record = node->SearchRecord(partial_key);
-      if (!record) {
-        // the key does not exist, so insert a new record
-        if (!node->HasCapacity()) {
-          // the node is full, so swap to a new node with more capacity
-          node = ExpandNode(stack, binary_key);
-        }
-        node->InsertRecord(partial_key, Record::FromPayload(src, pay_len));
-        return false;
-      }
-
-      // there is a duplicate key, so check it is a child node
-      if (!record.HasChild()) {
-        if (record.HasPayload()) {
-          StorePayload(record, src, pay_len, old, merger);
-          return true;
-        }
-        // a record has been deleted, so reuse it
-        node->AddDeletedCount(-1);
-        record.SetPayload(src, pay_len);
-        return false;
-      }
-      node = record.GetChild();  // check child's header
-    }
-
-    // a node may have a payload in its header
-    auto&& header = node->GetPayloadRef();
-    if (header.HasPayload()) {
-      StorePayload(header, src, pay_len, old, merger);
-      return true;
-    }
-    header.SetPayload(src, pay_len);
-    return false;
-  }
 
   /**
    * @brief Insert a given key/payload pair.
@@ -337,6 +242,8 @@ class Art
   {
     VerifyKeyLength(key_len);
     VerifyPayloadLength(pay_len);
+    const auto gc_grd = gc_->CreateEpochGuard();
+    auto* gc = gc_.get();
     const auto* binary_key = ConvertToBinaryData(key);
     const void* src = GetSrcAddr(payload);
     RecordRef record{};
@@ -344,7 +251,7 @@ class Art
     auto [node, offset] = stack.back();
     if (offset < key_len - 1 || offset < node->GetLevel()) {
       // prefix matching failed
-      InsertNewNodes(stack, record, binary_key, key_len, Record::FromPayload(src, pay_len));
+      InsertNewNodes(stack, record, binary_key, key_len, Record::FromPayload(gc, src, pay_len));
       return true;
     }
 
@@ -358,7 +265,7 @@ class Art
           // the node is full, so swap to a new node with more capacity
           node = ExpandNode(stack, binary_key);
         }
-        node->InsertRecord(partial_key, Record::FromPayload(src, pay_len));
+        node->InsertRecord(partial_key, Record::FromPayload(gc, src, pay_len));
         return true;
       }
 
@@ -367,7 +274,7 @@ class Art
       if (!record.HasChild()) {
         // a record has been deleted, so reuse it
         node->AddDeletedCount(-1);
-        record.SetPayload(src, pay_len);
+        record.SetPayload(gc, src, pay_len);
         return true;
       }
       node = record.GetChild();  // check child's header
@@ -376,130 +283,7 @@ class Art
     // a node may have a payload in its header
     auto&& header = node->GetPayloadRef();
     if (CopyPayload(header, old)) return false;
-    header.SetPayload(src, pay_len);
-    return true;
-  }
-
-  /**
-   * @brief Update a record using a given key/payload pair.
-   *
-   * @tparam T A delta-payload class (`Payload` or `Delta`).
-   * @param[in] key A target key.
-   * @param[in] key_len The length of a target key.
-   * @param[in] payload A target payload or delta.
-   * @param[in] pay_len The length of a target payload or delta.
-   * @param[out] old A buffer for storing a previous payload (ignored if
-   * nullptr).
-   * @param[in] merger A function for merging payloads.
-   * @retval true if the key exists (i.e., succeeded).
-   * @retval false otherwise.
-   * @throws std::invalid_argument if the key or payload length is invalid.
-   * @note A delta (i.e., `T` is not `Payload`) requires `merger`.
-   */
-  template <class T = Payload>
-  auto
-  Update(  //
-      const Key& key,
-      const size_t key_len,
-      const std::type_identity_t<T>& payload,
-      const size_t pay_len,
-      PayloadBuf* const old = nullptr,
-      Merger<Payload, T> merger = nullptr)  //
-      -> bool
-  {
-    static_assert(                                               //
-        std::is_same_v<T, Payload> || std::is_same_v<T, Delta>,  //
-        "The update API requires the pre-defined Payload or Delta types.");
-    VerifyKeyLength(key_len);
-    VerifyPayloadLength<T>(pay_len);
-    const auto* binary_key = ConvertToBinaryData(key);
-    auto&& stack = SearchTargetNode(binary_key, key_len);
-    auto [node, offset] = stack.back();
-    if (offset < key_len - 1 || offset < node->GetLevel()) return false;  // prefix matching failed
-
-    if (offset < key_len) {
-      // a node may have a payload in its record region
-      const auto partial_key = binary_key[offset];
-      auto record = node->SearchRecord(partial_key);
-      if (!record) return false;  // the key does not exist
-
-      // there is a duplicate key, so check it is a child node
-      if (!record.HasChild()) {
-        if (!record.HasPayload()) return false;
-        StorePayload<T>(record, GetSrcAddr(payload), pay_len, old, merger);
-        return true;
-      }
-      node = record.GetChild();  // check child's header
-    }
-
-    // a node may have a payload in its header
-    auto&& header = node->GetPayloadRef();
-    if (!header.HasPayload()) return false;
-    StorePayload<T>(header, GetSrcAddr(payload), pay_len, old, merger);
-    return true;
-  }
-
-  /**
-   * @brief Delete a record using a given key.
-   *
-   * @param[in] key A target key.
-   * @param[in] key_len The length of a target key.
-   * @param[out] old A buffer for storing a deleted payload (ignored if
-   * nullptr).
-   * @retval true if the key exists (i.e., succeeded).
-   * @retval false otherwise.
-   * @throws std::invalid_argument if the key length is invalid.
-   */
-  auto
-  Delete(  //
-      const Key& key,
-      const size_t key_len,
-      PayloadBuf* const old = nullptr)  //
-      -> bool
-  {
-    VerifyKeyLength(key_len);
-    const auto* binary_key = ConvertToBinaryData(key);
-    auto&& stack = SearchTargetNode(binary_key, key_len);
-    auto [node, offset] = stack.back();
-    if (offset < key_len - 1 || offset < node->GetLevel()) return false;  // prefix matching failed
-
-    if (offset < key_len) {
-      // a node may have a payload in its record region
-      const auto partial_key = binary_key[offset];
-      auto record = node->SearchRecord(partial_key);
-      if (!record) return false;  // the key does not exist
-
-      // there is a duplicate key, so check existence
-      if (CopyPayload(record, old)) {
-        // a payload has been embedded
-        record.Clear();
-        node->AddDeletedCount(1);
-        if (node->CanShrink()) {
-          ShrinkNode(stack, binary_key);
-        }
-        return true;
-      }
-      if (!record.HasChild()) return false;  // a payload has been deleted
-
-      // a child node may have a payload in its header
-      auto* child = record.GetChild();
-      auto&& header = child->GetPayloadRef();
-      if (!CopyPayload(header, old)) return false;
-      header.Clear();
-      if (child->CanShrink()) {
-        // the child node may become empty, so remove/shrink it (note that
-        // `ShrinkNode` requires the offsets of parent nodes before their prefixes)
-        stack.back().second = offset - node->GetPrefixLength();
-        stack.emplace_back(child, offset + 1);
-        ShrinkNode(stack, binary_key);
-      }
-      return true;
-    }
-
-    // a node may have a payload in its header
-    auto&& header = node->GetPayloadRef();
-    if (!CopyPayload(header, old)) return false;
-    header.Clear();
+    header.SetPayload(gc, src, pay_len);
     return true;
   }
 
@@ -543,7 +327,12 @@ class Art
     // copy binary keys because ConvertToBinaryData may reuse its buffer
     auto&& keys = CopyBinaryKeys(entries);
     auto* root = BuildRecords(entries, keys, 0, entries.size(), 0, 0, thread_num);
-    Node::Delete(root_);
+    try {
+      gc_->AddGarbage(root_);  // GC may allocate a new list for garbage
+    } catch (...) {
+      DeleteTree(root);
+      throw;
+    }
     root_ = root;
   }
 
@@ -1741,7 +1530,7 @@ class Art
    * @note A delta (i.e., `T` is not `Payload`) requires `merger`.
    */
   template <class T = Payload>
-  static void
+  void
   StorePayload(  //
       RecordRef record,
       const void* payload,
@@ -1753,7 +1542,7 @@ class Art
     if (!merger) {
       assert((std::is_same_v<T, Payload>));  // a delta requires a merger
       CopyPayload(record, old);
-      record.SetPayload(payload, pay_len);
+      record.SetPayload(gc_.get(), payload, pay_len);
       return;
     }
 
@@ -1769,7 +1558,7 @@ class Art
                                    static_cast<const WOPtr<T>*>(payload), pay_len,
                                    reinterpret_cast<PayWOPtr*>(&(merged[0])));
     assert(merged_len <= kMaxPaySize);
-    record.SetPayload(&(merged[0]), merged_len);
+    record.SetPayload(gc_.get(), &(merged[0]), merged_len);
   }
 
   /*##########################################################################*
@@ -1804,7 +1593,7 @@ class Art
       parent->UpdateChild(key[parent_offset + parent->GetPrefixLength()], new_node);
     }
 
-    Node::Delete(node);
+    gc_->AddGarbage(node);
     return new_node;
   }
 
@@ -1846,7 +1635,7 @@ class Art
       }
     }
 
-    Node::Delete(node);
+    gc_->AddGarbage(node);
   }
 
   /**
@@ -1976,13 +1765,13 @@ class Art
    * @return The root node of the constructed subtree.
    */
   template <class Entry>
-  static auto
+  auto
   BuildNode(  //
       const std::vector<Entry>& entries,
       BinaryKeys& keys,
       size_t begin,
       const size_t end,
-      const size_t depth)  //
+      const size_t depth) const  //
       -> Node*
   {
     // a key that ends at the parent's partial key is embedded in the header
@@ -2048,7 +1837,7 @@ class Art
    * @return The constructed node.
    */
   template <class Entry>
-  static auto
+  auto
   BuildRecords(  //
       const std::vector<Entry>& entries,
       BinaryKeys& keys,
@@ -2056,7 +1845,7 @@ class Art
       const size_t end,
       const size_t depth,
       const size_t prefix_len,
-      const size_t thread_num = 1)  //
+      const size_t thread_num = 1) const  //
       -> Node*
   {
     // group the entries by their partial keys
@@ -2125,7 +1914,7 @@ class Art
    * @param records The output vector of payload records.
    */
   template <class Entry>
-  static void
+  void
   BuildChildren(  //
       const std::vector<Entry>& entries,
       BinaryKeys& keys,
@@ -2133,7 +1922,7 @@ class Art
       const size_t pos,
       const size_t thread_num,
       std::vector<Node*>& children,
-      std::vector<Record>& records)
+      std::vector<Record>& records) const
   {
     auto build = [&](const size_t id, const size_t step) {
       for (size_t i = id; i < groups.size(); i += step) {
@@ -2216,21 +2005,40 @@ class Art
    * @return A record that owns the payload of the entry.
    */
   template <class Entry>
-  static auto
+  auto
   MakePayloadRecord(  //
       const std::vector<Entry>& entries,
       BinaryKeys& keys,
-      const size_t pos)  //
+      const size_t pos) const  //
       -> Record
   {
     keys.Release(pos);
     const auto& [key, payload, key_len, pay_len] = ParseEntry(entries[pos]);
-    return Record::FromPayload(GetSrcAddr(payload), pay_len);
+    return Record::FromPayload(gc_.get(), GetSrcAddr(payload), pay_len);
   }
 
   /*##########################################################################*
    * Internal verifiers
    *##########################################################################*/
+
+  /**
+   * @brief Verify a shared garbage collector.
+   *
+   * @param gc A garbage collector shared with other indexes.
+   * @return The verified garbage collector.
+   * @throws std::invalid_argument if the garbage collector is `nullptr`.
+   */
+  [[nodiscard]]
+  static auto
+  VerifyGC(                    //
+      std::shared_ptr<GC> gc)  //
+      -> std::shared_ptr<GC>
+  {
+    if (!gc) [[unlikely]] {
+      throw std::invalid_argument{"The garbage collector must not be nullptr."};
+    }
+    return gc;
+  }
 
   /**
    * @brief Check whether this index is empty.
@@ -2335,9 +2143,16 @@ class Art
       kMaxKeySize < (1UL << component::kLevelBitNum),
       "The maximum key length must be less than the capacity of node levels.");
 
+  static_assert(  //
+      IsInlinable<Payload>() || IsVarLenData<Payload>() || GC::template HasTarget<Block<Payload>>(),
+      "A garbage collector must have `Block<Payload>` for fixed-length payloads.");
+
   /*##########################################################################*
    * Internal member variables
    *##########################################################################*/
+
+  /// @brief A garbage collector for releasing nodes and payloads.
+  std::shared_ptr<GC> gc_{};
 
   /// @brief The root node of this tree.
   Node* root_{new Node4{}};
@@ -2348,18 +2163,26 @@ class Art
  *
  * @tparam Key A class of stored keys.
  * @tparam Payload A class of stored payloads.
+ * @tparam GC A garbage collector for releasing nodes and payloads.
+ * @tparam Lock A class for locking each node.
  * @tparam Delta A class for representing delta updates.
  * @note This class is defined by inheritance instead of an alias template so
  * that it can receive pack expansions as its template arguments.
  */
-template <class Key, class Payload, class Delta = Payload>
-class ArtFixLen : public FixLenWrapper<Art<Key, Payload, Delta>>
+template <class Key,
+          class Payload,
+          class GC = std::conditional_t<IsInlinable<Payload>() || IsVarLenData<Payload>(),
+                                        ::dbgroup::memory::EpochBasedGC<>,
+                                        ::dbgroup::memory::EpochBasedGC<Block<Payload>>>,
+          ::dbgroup::lock::OptimisticallyLockable Lock = ::dbgroup::lock::OMCSLock,
+          class Delta = Payload>
+class ArtFixLen : public FixLenWrapper<Art<Key, Payload, GC, Lock, Delta>>
 {
   /*##########################################################################*
    * Type aliases
    *##########################################################################*/
 
-  using Wrapper = FixLenWrapper<Art<Key, Payload, Delta>>;
+  using Wrapper = FixLenWrapper<Art<Key, Payload, GC, Lock, Delta>>;
 
  public:
   /*##########################################################################*

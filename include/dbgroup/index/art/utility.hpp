@@ -37,6 +37,41 @@ constexpr size_t kMaxVarKeySize = (ART_MAX_VARLEN_KEY_SIZE);
 /// @brief The maximum size of variable-length payloads.
 constexpr size_t kMaxVarPaySize = (ART_MAX_VARLEN_PAYLOAD_SIZE);
 
+/// @brief The default time interval for garbage collection [ms].
+constexpr size_t kDefaultGCTime = 100;
+
+/// @brief The default number of worker threads for garbage collection.
+constexpr size_t kDefaultGCThreadNum = 1;
+
+/*############################################################################*
+ * Types for GC
+ *############################################################################*/
+
+/**
+ * @brief A dummy class for maintaining a fixed-length payload space.
+ *
+ * Nodes and variable-length payloads are released without reuse (i.e., they
+ * are passed to `::dbgroup::memory::DefaultTarget`), and only fixed-length
+ * payloads that cannot be inlined are reused via this class.
+ *
+ * @tparam Payload A target payload class.
+ */
+template <class Payload>
+struct alignas(alignof(Payload)) Block {
+  /// @brief Use the void type to avoid calling a destructor.
+  using T = void;
+
+  /// @brief Reuse blocks after GC.
+  static constexpr bool kReusePages = true;
+
+  /// @brief The size of reused pages to be filled with zeros (zero for no
+  /// filling).
+  static constexpr size_t kZeroFillSize = 0;
+
+  /// @brief A dummy data buffer.
+  std::byte buffer[sizeof(Payload)];
+};
+
 /*############################################################################*
  * Global utilities
  *############################################################################*/

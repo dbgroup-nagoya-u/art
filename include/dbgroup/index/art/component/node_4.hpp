@@ -26,9 +26,6 @@
 #include <iterator>
 #include <utility>
 
-// our libraries
-#include <dbgroup/constants.hpp>
-
 // local sources
 #include "dbgroup/index/art/component/common.hpp"
 #include "dbgroup/index/art/component/node_header.hpp"
@@ -37,26 +34,27 @@ namespace dbgroup::index::art::component
 {
 
 // forward declarations for node expansion/shrink
-template <class Payload>
+template <class Payload, class Lock>
 class Node16;
 
 /**
  * @brief A class for representing nodes with a capacity of 4.
  *
  * @tparam Payload A payload class to be retained.
+ * @tparam Lock A class for locking each node.
  */
-template <class Payload>
-class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload>
+template <class Payload, class Lock>
+class Node4 : public NodeHeader<Payload, Lock>
 {
   /*##########################################################################*
    * Type aliases
    *##########################################################################*/
 
-  using Node = NodeHeader<Payload>;
+  using Node = NodeHeader<Payload, Lock>;
   using Container = typename Node::Container;
   using Record = typename Node::Record;
   using RecordRef = typename Node::RecordRef;
-  using Larger = Node16<Payload>;
+  using Larger = Node16<Payload, Lock>;
 
   // header members used in this class
   using Node::AddRecordCount;

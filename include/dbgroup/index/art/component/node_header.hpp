@@ -18,15 +18,15 @@
 #define ART_DBGROUP_INDEX_ART_COMPONENT_NODE_HEADER_HPP_
 
 // C++ standard libraries
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <new>
 #include <type_traits>
 
 // our libraries
+#include <dbgroup/constants.hpp>
 #include <dbgroup/index/utility.hpp>
+#include <dbgroup/memory/utility.hpp>
 
 // local sources
 #include "dbgroup/index/art/component/common.hpp"
@@ -39,11 +39,12 @@ namespace dbgroup::index::art::component
  * @brief A class for representing the common header of ART nodes.
  *
  * @tparam Payload A payload class to be retained.
+ * @tparam Lock A class for locking each node.
  * @note All the node types (i.e., Node4/16/48/256) inherit this class, and
  * traversal code accesses each node through this class. The actual node type
  * is identified by `GetNodeType()`.
  */
-template <class Payload>
+template <class Payload, class Lock>
 class NodeHeader
 {
  public:
@@ -106,6 +107,7 @@ class NodeHeader
       , deleted_count_{0}
       , level_{orig_node->level_}
       , payload_flag_{orig_node->payload_flag_}
+      , lock_{}
       , prefix_{orig_node->prefix_}
       , payload_{orig_node->payload_}
   {
@@ -130,6 +132,7 @@ class NodeHeader
       , deleted_count_{0}
       , level_{static_cast<uint32_t>(offset) + static_cast<uint32_t>(match_len)}
       , payload_flag_{0}
+      , lock_{}
       , prefix_{}
       , payload_{}
   {
@@ -138,11 +141,11 @@ class NodeHeader
     std::memcpy(prefix_.key, &(key[offset]), match_len);
   }
 
-  NodeHeader(const NodeHeader&) = default;
-  NodeHeader(NodeHeader&&) noexcept = default;
+  NodeHeader(const NodeHeader&) = delete;
+  NodeHeader(NodeHeader&&) = delete;
 
-  auto operator=(const NodeHeader&) -> NodeHeader& = default;
-  auto operator=(NodeHeader&&) noexcept -> NodeHeader& = default;
+  auto operator=(const NodeHeader&) -> NodeHeader& = delete;
+  auto operator=(NodeHeader&&) -> NodeHeader& = delete;
 
   /*##########################################################################*
    * Public getters
@@ -636,13 +639,18 @@ class NodeHeader
     /**
      * @brief Store a new payload into this word.
      *
-     * If payloads cannot be inlined, this function allocates a memory block.
+     * If payloads cannot be inlined, this function allocates a memory block
+     * (fixed-length payloads reuse released blocks if possible).
      *
+     * @tparam GC A garbage collector class.
+     * @param gc A garbage collector.
      * @param payload The address of a payload to be stored.
      * @param pay_len The length of the payload.
      */
+    template <class GC>
     void
     InitPayload(  //
+        GC* gc,
         const void* payload,
         const size_t pay_len)
     {
@@ -650,8 +658,7 @@ class NodeHeader
         word_ = 0;
         std::memcpy(&word_, payload, sizeof(Payload));
       } else {
-        auto* block = static_cast<std::byte*>(  //
-            ::operator new(kBlockHeaderLen + pay_len, kBlockAlign));
+        auto* block = AllocBlock(gc, kBlockHeaderLen + pay_len);
         if constexpr (kIsVarLen) {
           const uint64_t len = pay_len;
           std::memcpy(block, &len, kBlockHeaderLen);
@@ -667,35 +674,64 @@ class NodeHeader
      * @brief Overwrite the payload in this word.
      *
      * Fixed-length payloads reuse an allocated block, and variable-length ones
-     * are reallocated because their lengths may change.
+     * are reallocated because their lengths may change (the old blocks are
+     * passed to GC).
      *
+     * @tparam GC A garbage collector class.
+     * @param gc A garbage collector.
      * @param payload The address of a payload to be stored.
      * @param pay_len The length of the payload.
      */
+    template <class GC>
     void
     UpdatePayload(  //
+        GC* gc,
         const void* payload,
         const size_t pay_len)
     {
       if constexpr (kIsInline) {
         std::memcpy(&word_, payload, sizeof(Payload));
       } else if constexpr (kIsVarLen) {
-        ReleasePayload();
-        InitPayload(payload, pay_len);
+        auto old = *this;
+        InitPayload(gc, payload, pay_len);
+        old.Retire(gc);
       } else {
         std::memcpy(GetBlock(), payload, sizeof(Payload));
       }
     }
 
     /**
-     * @brief Release the payload in this word and clear the word.
+     * @brief Pass the payload block in this word to GC and clear the word.
      *
+     * @tparam GC A garbage collector class.
+     * @param gc A garbage collector.
+     */
+    template <class GC>
+    void
+    Retire(  //
+        GC* gc)
+    {
+      if constexpr (kIsVarLen) {
+        gc->AddGarbage(GetBlock());  // release without reuse
+      } else if constexpr (!kIsInline) {
+        gc->template AddGarbage<Block<Payload>>(GetBlock());
+      }
+      word_ = 0;
+    }
+
+    /**
+     * @brief Release the payload in this word immediately and clear the word.
+     *
+     * Note that this function must be used only if no other threads can refer
+     * to the payload (e.g., destructing a tree).
      */
     void
     ReleasePayload()
     {
-      if constexpr (!kIsInline) {
-        ::operator delete(GetBlock(), kBlockAlign);
+      if constexpr (kIsVarLen) {
+        ::dbgroup::memory::Release(GetBlock());
+      } else if constexpr (!kIsInline) {
+        ::dbgroup::memory::Release<Block<Payload>>(GetBlock());
       }
       word_ = 0;
     }
@@ -724,13 +760,36 @@ class NodeHeader
     /// @brief The length of headers in payload blocks (i.e., payload lengths).
     static constexpr size_t kBlockHeaderLen = kIsVarLen ? sizeof(uint64_t) : 0;
 
-    /// @brief The alignment of payload blocks.
-    static constexpr std::align_val_t kBlockAlign{
-        std::max(alignof(WOPtr<Payload>), alignof(uint64_t))};
-
     /*########################################################################*
      * Internal utilities
      *########################################################################*/
+
+    /**
+     * @brief Allocate a memory block for a payload.
+     *
+     * @tparam GC A garbage collector class.
+     * @param gc A garbage collector.
+     * @param size The size of the block.
+     * @return An allocated memory block.
+     */
+    template <class GC>
+    [[nodiscard]]
+    static auto
+    AllocBlock(  //
+        GC* gc,
+        const size_t size)  //
+        -> std::byte*
+    {
+      if constexpr (kIsVarLen) {
+        return ::dbgroup::memory::Allocate<std::byte>(size);
+      } else {
+        auto* block = gc->template GetPageIfPossible<Block<Payload>>();
+        if (!block) {
+          block = ::dbgroup::memory::Allocate<Block<Payload>>();
+        }
+        return static_cast<std::byte*>(block);
+      }
+    }
 
     /**
      * @return The address of a payload block.
@@ -789,18 +848,22 @@ class NodeHeader
      * Note that the created record owns the payload, so it must be moved into
      * a node (see `RecordRef::Move`).
      *
+     * @tparam GC A garbage collector class.
+     * @param gc A garbage collector.
      * @param payload The address of a payload to be stored.
      * @param pay_len The length of the payload.
      * @return A record with the payload.
      */
+    template <class GC>
     static auto
     FromPayload(  //
+        GC* gc,
         const void* payload,
         const size_t pay_len)  //
         -> Record
     {
       Record record{};
-      record.container_.InitPayload(payload, pay_len);
+      record.container_.InitPayload(gc, payload, pay_len);
       record.has_payload_ = true;
       return record;
     }
@@ -1067,18 +1130,22 @@ class NodeHeader
      *
      * Note that the record must not contain a node pointer.
      *
+     * @tparam GC A garbage collector class.
+     * @param gc A garbage collector.
      * @param payload The address of a payload to be stored.
      * @param pay_len The length of the payload.
      */
+    template <class GC>
     void
     SetPayload(  //
+        GC* gc,
         const void* payload,
         const size_t pay_len)
     {
       if (HasPayload()) {
-        container_->UpdatePayload(payload, pay_len);
+        container_->UpdatePayload(gc, payload, pay_len);
       } else {
-        container_->InitPayload(payload, pay_len);
+        container_->InitPayload(gc, payload, pay_len);
         *flag_ |= mask_;
       }
     }
@@ -1210,6 +1277,14 @@ class NodeHeader
 
  private:
   /*##########################################################################*
+   * Static assertions
+   *##########################################################################*/
+
+  static_assert(  //
+      sizeof(Lock) <= kWordSize,
+      "A lock must be embedded into one word of node headers.");
+
+  /*##########################################################################*
    * Internal member variables
    *##########################################################################*/
 
@@ -1231,7 +1306,10 @@ class NodeHeader
   /// @brief A flag for indicating the header has a payload.
   uint8_t payload_flag_;
 
-  uint64_t : 0;  // align the following members (a lock word will be another word).
+  /// @brief A lock for concurrency control (the second word of headers).
+  /// @note This member is not initialized by the default constructor so that
+  /// nodes remain trivially default constructible.
+  Lock lock_;
 
   /// @brief A compressed key.
   CompressedKey prefix_;
