@@ -18,14 +18,19 @@
 #include "dbgroup/index/art/art.hpp"
 
 // C++ standard libraries
+#include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <optional>
+#include <random>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -102,6 +107,15 @@ constexpr uint64_t kMaxPartialKey = 0xFF;
 
 /// @brief The number of records for deleting all the records.
 constexpr size_t kRecNum = 1000;
+
+/// @brief The number of writer threads for testing concurrency control.
+constexpr size_t kWriterNum = 4;
+
+/// @brief The number of reader threads for testing concurrency control.
+constexpr size_t kReaderNum = 4;
+
+/// @brief The number of keys for testing concurrency control.
+constexpr size_t kConcurrentKeyNum = 20000;
 
 /// @brief A payload whose most significant bit is set.
 constexpr uint64_t kMSBValue = 1UL << 63UL;
@@ -234,6 +248,73 @@ class ArtFixture : public testing::Test
       keys.emplace_back(i * kMaxPartialKey / (cap - 1));
     }
     return keys;
+  }
+
+  /**
+   * @brief Insert the same keys from multiple threads while other threads read
+   * them, and verify the results.
+   *
+   * @tparam InsertFunc A class of functions for inserting the i-th key.
+   * @tparam ReadFunc A class of functions for reading the i-th key.
+   * @param key_num The number of keys.
+   * @param insert A function for inserting the i-th key with its payload.
+   * @param read A function for reading the i-th key.
+   */
+  template <class InsertFunc, class ReadFunc>
+  static void
+  VerifyConcurrentInsertsAndReads(  //
+      const size_t key_num,
+      const InsertFunc& insert,
+      const ReadFunc& read)
+  {
+    std::atomic_size_t inserted{0};
+    std::atomic_size_t mismatched{0};
+    std::atomic_bool done{false};
+
+    auto writer = [&](const size_t seed) {
+      std::vector<size_t> ids(key_num);
+      std::iota(ids.begin(), ids.end(), 0);
+      std::shuffle(ids.begin(), ids.end(), std::mt19937_64{seed});
+      for (const auto id : ids) {
+        if (const auto& old = insert(id); !old) {
+          inserted.fetch_add(1, std::memory_order_relaxed);
+        } else if (*old != MakePayload(id)) {
+          mismatched.fetch_add(1, std::memory_order_relaxed);
+        }
+      }
+    };
+    auto reader = [&](const size_t seed) {
+      std::mt19937_64 rand{seed};
+      std::uniform_int_distribution<size_t> dist{0, key_num - 1};
+      while (!done.load(std::memory_order_acquire)) {
+        const auto id = dist(rand);
+        if (const auto& val = read(id); val && *val != MakePayload(id)) {
+          mismatched.fetch_add(1, std::memory_order_relaxed);
+        }
+      }
+    };
+
+    std::vector<std::thread> readers{};
+    for (size_t i = 0; i < kReaderNum; ++i) {
+      readers.emplace_back(reader, i);
+    }
+    std::vector<std::thread> writers{};
+    for (size_t i = 0; i < kWriterNum; ++i) {
+      writers.emplace_back(writer, kReaderNum + i);
+    }
+    for (auto& t : writers) {
+      t.join();
+    }
+    done.store(true, std::memory_order_release);
+    for (auto& t : readers) {
+      t.join();
+    }
+
+    EXPECT_EQ(inserted.load(), key_num);  // each key is inserted only once
+    EXPECT_EQ(mismatched.load(), 0);
+    for (size_t id = 0; id < key_num; ++id) {
+      EXPECT_EQ(read(id), MakePayload(id));
+    }
   }
 };
 
@@ -591,6 +672,40 @@ TEST(ArtBulkloadTest, VariableLengthPayloadsCanBeBulkloaded)
       EXPECT_EQ(std::memcmp(&(buf.data[0]), payloads[key].data(), buf.len), 0);
     }
   }
+}
+
+/*############################################################################*
+ * Test definitions: concurrency control
+ *############################################################################*/
+
+TYPED_TEST(ArtFixture, ConcurrentInsertsOfRandomKeysAreConsistent)
+{
+  // random keys cause node expansion and prefix splitting
+  typename TestFixture::FixIndex index{};
+  std::vector<uint64_t> keys(kConcurrentKeyNum);
+  std::generate(keys.begin(), keys.end(), std::mt19937_64{0});
+
+  TestFixture::VerifyConcurrentInsertsAndReads(
+      kConcurrentKeyNum,
+      [&](const size_t id) {
+        return index.Insert(keys[id], TestFixture::MakePayload(id), sizeof(uint64_t));
+      },
+      [&](const size_t id) { return index.Read(keys[id], sizeof(uint64_t)); });
+}
+
+TYPED_TEST(ArtFixture, ConcurrentInsertsOfPrefixKeysAreConsistent)
+{
+  // decimal keys are prefixes of each other (e.g., "1", "12", and "123")
+  typename TestFixture::VarIndex index{};
+  std::vector<std::string> keys{};
+  keys.reserve(kConcurrentKeyNum);
+  for (size_t id = 0; id < kConcurrentKeyNum; ++id) {
+    keys.emplace_back(std::to_string(id));
+  }
+
+  TestFixture::VerifyConcurrentInsertsAndReads(
+      kConcurrentKeyNum, [&](const size_t id) { return TestFixture::Insert(index, keys[id], id); },
+      [&](const size_t id) { return TestFixture::Read(index, keys[id]); });
 }
 
 /*############################################################################*

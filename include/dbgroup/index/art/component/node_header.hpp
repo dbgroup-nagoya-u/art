@@ -222,6 +222,18 @@ class NodeHeader
   }
 
   /**
+   * @retval true if this node has been removed from a tree.
+   * @retval false otherwise.
+   */
+  [[nodiscard]]
+  constexpr auto
+  IsRemoved() const  //
+      -> bool
+  {
+    return is_removed_ != 0;
+  }
+
+  /**
    * @return The number of live records in this node.
    */
   [[nodiscard]]
@@ -289,9 +301,32 @@ class NodeHeader
     return RecordRef{&payload_};
   }
 
+  /**
+   * @brief Get the current version of this node for optimistic reads.
+   *
+   * @return A guard instance for verifying the version or locking this node.
+   */
+  [[nodiscard]]
+  auto
+  GetGuard() noexcept  //
+      -> typename Lock::OptGuard
+  {
+    return lock_.GetVersion();
+  }
+
   /*##########################################################################*
    * Public setters
    *##########################################################################*/
+
+  /**
+   * @brief Mark this node as removed from a tree.
+   *
+   */
+  constexpr void
+  SetRemoved()
+  {
+    is_removed_ = 1;
+  }
 
   /**
    * @brief Update the number of deleted records in this node.

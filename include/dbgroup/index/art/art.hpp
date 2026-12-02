@@ -74,9 +74,11 @@ namespace dbgroup::index::art
  * the other payloads are allocated separately.
  * @note Nodes and variable-length payloads are released (not reused) after GC,
  * and only the blocks of fixed-length payloads are reused.
- * @note The APIs of this class are not thread-safe yet. While concurrency
- * control is being introduced, the scan, write, upsert, update, and delete
- * APIs are disabled.
+ * @note The read and insert APIs are thread-safe: they use optimistic lock
+ * coupling, where readers only verify node versions and writers lock the nodes
+ * to be modified. While concurrency control is being introduced, the scan,
+ * write, upsert, update, and delete APIs are disabled, and bulkload must not be
+ * called concurrently with other APIs.
  */
 template <class Key,
           class Payload,
@@ -105,7 +107,9 @@ class Art
   using Node256 = component::Node256<Payload, Lock>;
   using NodeIter = component::NodeIterator<Payload, Lock>;
   using NodeSnapshot = component::NodeSnapshot<Payload, Lock>;
-  using Stack = std::vector<std::pair<Node*, size_t>>;
+  using OptGuard = typename Lock::OptGuard;
+  using XGuard = typename Lock::XGuard;
+  using Stack = std::vector<std::tuple<Node*, size_t, OptGuard, uint32_t>>;
 
  public:
   /*##########################################################################*
@@ -174,7 +178,7 @@ class Art
    * @brief Destroy the object.
    *
    */
-  ~Art() { DeleteTree(root_); }
+  ~Art() { DeleteTree(root_.load(kRelaxed)); }
 
   /*##########################################################################*
    * Public read APIs
@@ -202,20 +206,40 @@ class Art
     VerifyKeyLength(key_len);
     const auto gc_grd = gc_->CreateEpochGuard();
     const auto* binary_key = ConvertToBinaryData(key);
-    auto&& stack = SearchTargetNode(binary_key, key_len);
-    auto [node, offset] = stack.back();
-    if (offset < key_len - 1 || offset < node->GetLevel()) return false;  // prefix matching failed
 
-    if (offset < key_len) {
-      // search a payload in a current node
-      auto record = node->SearchRecord(binary_key[offset]);
-      if (!record) return false;
-      if (!record.HasChild()) return CopyPayload(record, out);
-      node = record.GetChild();  // check child's header
+    Stack stack{};
+    stack.reserve(sizeof(Key));
+    while (true) {
+      const auto offset = SearchTargetNode(stack, binary_key, key_len);
+      if (!std::get<0>(stack.back())) {
+        stack.pop_back();  // remove a dummy element (i.e., the key does not exist)
+      }
+      auto* node = std::get<0>(stack.back());
+      auto& grd = std::get<2>(stack.back());
+
+      Record record{};
+      if (offset + 1 >= key_len && offset >= node->GetLevel()) {
+        // the prefix matched, so search a payload in the current node
+        assert(offset < key_len);
+        if (const auto rec_ref = node->SearchRecord(binary_key[offset]); rec_ref) {
+          record = rec_ref.Load();
+        }
+      }
+
+      if (record.HasChild()) {
+        // the child node may have a payload in its header
+        auto* child = record.GetChild();
+        auto child_grd = child->GetGuard();
+        if (!grd.VerifyVersion(kInsDelMask)) continue;
+
+        const auto exist = CopyPayload(child->GetPayloadRef().Load(), out);
+        if (child_grd.VerifyVersion()) return exist;
+        continue;
+      }
+
+      const auto exist = CopyPayload(record, out);
+      if (grd.VerifyVersion()) return exist;
     }
-
-    // a node may have a payload in its header
-    return CopyPayload(node->GetPayloadRef(), out);
   }
 
   /*##########################################################################*
@@ -250,45 +274,65 @@ class Art
     auto* gc = gc_.get();
     const auto* binary_key = ConvertToBinaryData(key);
     const void* src = GetSrcAddr(payload);
-    RecordRef record{};
-    auto&& stack = SearchTargetNode(binary_key, key_len, &record);
-    auto [node, offset] = stack.back();
-    if (offset < key_len - 1 || offset < node->GetLevel()) {
-      // prefix matching failed
-      InsertNewNodes(stack, record, binary_key, key_len, Record::FromPayload(gc, src, pay_len));
-      return true;
-    }
+    auto create_payload = [&]() { return Record::FromPayload(gc, src, pay_len); };
 
-    if (offset < key_len) {
-      // a node may have a payload in its record region
+    Stack stack{};
+    stack.reserve(sizeof(Key));
+    while (true) {
+      RecordRef rec_ref{};
+      const auto offset = SearchTargetNode(stack, binary_key, key_len, &rec_ref);
+      auto* node = std::get<0>(stack.back());
+      if (!node || offset + 1 < key_len || offset < node->GetLevel()) {
+        // prefix matching failed
+        if (InsertNewNodes(stack, rec_ref, binary_key, key_len, create_payload)) return true;
+        continue;
+      }
+
+      // the key ends in the current node
+      assert(offset < key_len);
+      auto& grd = std::get<2>(stack.back());
       const auto partial_key = binary_key[offset];
-      record = node->SearchRecord(partial_key);
-      if (!record) {
+      rec_ref = node->SearchRecord(partial_key);
+      if (!rec_ref) {
         // the key does not exist, so insert a new record
-        if (!node->HasCapacity()) {
-          // the node is full, so swap to a new node with more capacity
-          node = ExpandNode(stack, binary_key);
-        }
-        node->InsertRecord(partial_key, Record::FromPayload(gc, src, pay_len));
-        return true;
+        if (InsertRecord(stack, binary_key, partial_key, create_payload)) return true;
+        continue;
       }
 
       // there is a duplicate key, so check uniqueness
-      if (CopyPayload(record, old)) return false;
+      const auto record = rec_ref.Load();
+      if (record.HasPayload()) {
+        CopyPayload(record, old);
+        if (grd.VerifyVersion()) return false;
+        continue;
+      }
       if (!record.HasChild()) {
         // a record has been deleted, so reuse it
+        auto x_grd = grd.TryLockX(kInsDelMask);
+        if (!x_grd) continue;
+        rec_ref.SetPayload(gc, src, pay_len);
         node->AddDeletedCount(-1);
-        record.SetPayload(gc, src, pay_len);
+        VerIncrement<kInsDelMask>(x_grd);
         return true;
       }
-      node = record.GetChild();  // check child's header
-    }
 
-    // a node may have a payload in its header
-    auto&& header = node->GetPayloadRef();
-    if (CopyPayload(header, old)) return false;
-    header.SetPayload(gc, src, pay_len);
-    return true;
+      // the child node may have a payload in its header
+      auto* child = record.GetChild();
+      auto child_grd = child->GetGuard();
+      if (!grd.VerifyVersion(kInsDelMask)) continue;
+
+      auto header_ref = child->GetPayloadRef();
+      if (const auto header = header_ref.Load(); header.HasPayload()) {
+        CopyPayload(header, old);
+        if (child_grd.VerifyVersion()) return false;
+        continue;
+      }
+      auto x_grd = child_grd.TryLockX(kInsDelMask);
+      if (!x_grd) continue;
+      header_ref.SetPayload(gc, src, pay_len);
+      VerIncrement<kInsDelMask>(x_grd);
+      return true;
+    }
   }
 
   /*##########################################################################*
@@ -332,13 +376,13 @@ class Art
     auto&& keys = CopyBinaryKeys(entries);
     auto* root = BuildRecords(entries, keys, 0, entries.size(), 0, 0, thread_num);
     try {
-      gc_->template AddGarbage<component::NodePage>(
-          root_);  // GC may allocate a new list for garbage
+      // GC may allocate a new list for garbage
+      gc_->template AddGarbage<component::NodePage>(root_.load(kRelaxed));
     } catch (...) {
       DeleteTree(root);
       throw;
     }
-    root_ = root;
+    root_.store(root, kRelease);
   }
 
   /**
@@ -373,7 +417,7 @@ class Art
       -> std::vector<std::pair<size_t, size_t>>
   {
     std::vector<std::pair<size_t, size_t>> usage{};
-    TraverseAllNodes(root_, 0, [&](Node* node, const size_t depth) {
+    TraverseAllNodes(root_.load(kAcquire), 0, [&](Node* node, const size_t depth) {
       if (usage.size() <= depth) {
         usage.resize(depth + 1);
       }
@@ -1447,55 +1491,103 @@ class Art
   }
 
   /**
-   * @brief Search a leaf node by using a given key.
+   * @brief Search a leaf node by using a given key optimistically.
    *
-   * Note that if there is no completely matched path with the given key, a
+   * This function traverses a tree with optimistic lock coupling: it gets the
+   * version of a child node before verifying that of its parent. If the
+   * verification fails or a given stack is not empty (i.e., a caller retries
+   * its operation), this function resumes the traversal from the deepest node
+   * in the stack whose prefix has not been modified (see `RewindStack`). Note
+   * that if there is no completely matched path with the given key, a
    * returned stack will contain only nodes with the same prefix as the given
    * key.
    *
+   * @param[in,out] stack A stack of traversed nodes with their offsets (i.e.,
+   * the begin positions of their prefixes), guards, and versions at the time
+   * they were reached.
    * @param[in] key A binary key.
    * @param[in] key_len The length of a key.
    * @param[out] record A record that is not a child node at the end of the
    * returned stack (ignored if nullptr).
-   * @return A stack of traversed nodes with its offset.
+   * @return The offset just after the prefix of the last node if the prefix
+   * matches the given key, or the begin position of the prefix otherwise.
+   * @note The guard of the last node is not verified after reading its
+   * contents, so callers must verify it (or lock the node with it).
    * @note `record` is set only if the returned stack ends with a dummy element
    * (i.e., there is no child node for the given key in an intermediate level).
    */
   auto
   SearchTargetNode(  //
+      Stack& stack,
       const uint8_t* key,
       const int64_t key_len,
       RecordRef* const record = nullptr) const  //
-      -> Stack
+      -> size_t
   {
-    Stack stack{};
-    stack.reserve(sizeof(Key));
-    auto* node = root_;
-    int64_t offset = 0;
-    stack.emplace_back(node, offset);
-
-    while (node->HasSamePrefixWith(key, key_len, offset)) {
-      if (offset + 1 >= key_len) {
-        // reach the leaf node for a given key
-        stack.back().second = offset;
-        break;
+    while (true) {
+      RewindStack(stack);
+      if (stack.empty()) {
+        auto* root = root_.load(kAcquire);
+        auto grd = root->GetGuard();
+        if (root->IsRemoved()) continue;  // the root has been swapped
+        const auto ver = grd.GetVersion();
+        stack.emplace_back(root, 0, std::move(grd), ver);
       }
 
-      // go down to the next level
-      const auto rec = node->SearchRecord(key[offset]);
-      if (!rec || !rec.HasChild()) {
-        stack.emplace_back(nullptr, offset);  // set a dummy pointer with offset
-        if (record) {
-          *record = rec;  // reuse the result in InsertNewNodes
+      while (true) {
+        auto& [node, node_offset, grd, ver] = stack.back();
+        int64_t offset = node_offset;
+        if (!node->HasSamePrefixWith(key, key_len, offset)) return offset;  // prefix mismatch
+        if (offset + 1 >= key_len) return offset;  // reach the leaf node for the key
+
+        // go down to the next level
+        const auto rec_ref = node->SearchRecord(key[offset]);
+        const auto rec = rec_ref ? rec_ref.Load() : Record{};
+        if (!rec.HasChild()) {
+          stack.emplace_back(nullptr, offset, OptGuard{}, 0U);  // a dummy element
+          if (record) {
+            *record = rec_ref;  // reuse the result in InsertNewNodes
+          }
+          return offset;
         }
-        break;
-      }
-      node = rec.GetChild();
-      ++offset;
-      stack.emplace_back(node, offset);
-    }
+        auto* child = rec.GetChild();
+        auto child_grd = child->GetGuard();
+        if (!grd.VerifyVersion(kInsDelMask)) break;
 
-    return stack;
+        const auto child_ver = child_grd.GetVersion();
+        stack.emplace_back(child, offset + 1, std::move(child_grd), child_ver);
+      }
+    }
+  }
+
+  /**
+   * @brief Remove nodes whose prefixes may have been modified from a stack.
+   *
+   * Since nodes are reached from the root via their prefixes, a node can be
+   * reused for retries while its SMO version (i.e., its prefix and existence)
+   * has not changed from the time it was reached. This function checks the
+   * nodes in a given stack from the root, removes the first node whose SMO
+   * version has changed and its descendants, and renews the guards of the
+   * remaining nodes (note that guards may become empty after locking or
+   * overwrite their versions after failed verification).
+   *
+   * @param stack A stack of traversed nodes.
+   */
+  static void
+  RewindStack(  //
+      Stack& stack)
+  {
+    if (!stack.empty() && !std::get<0>(stack.back())) {
+      stack.pop_back();  // remove a dummy element
+    }
+    for (auto it = stack.begin(); it != stack.end(); ++it) {
+      auto& [node, offset, grd, ver] = *it;
+      grd = node->GetGuard();
+      if (VerNE<kSMOMask>(grd, ver)) {
+        stack.erase(it, stack.end());
+        return;
+      }
+    }
   }
 
   /**
@@ -1508,7 +1600,7 @@ class Art
    */
   static auto
   CopyPayload(  //
-      const RecordRef& record,
+      const Record& record,
       PayloadBuf* const out)  //
       -> bool
   {
@@ -1546,7 +1638,7 @@ class Art
     assert(record.HasPayload());
     if (!merger) {
       assert((std::is_same_v<T, Payload>));  // a delta requires a merger
-      CopyPayload(record, old);
+      CopyPayload(record.Load(), old);
       record.SetPayload(gc_.get(), payload, pay_len);
       return;
     }
@@ -1571,35 +1663,69 @@ class Art
    *##########################################################################*/
 
   /**
-   * @brief Expand a given node to the upper capacity.
+   * @brief Insert a new record into the last node in a given stack.
    *
+   * If the node is full, this function swaps it for a new node with more
+   * capacity. In this case, the parent node (or the root pointer) is also
+   * updated, so the parent node is locked before the target node.
+   *
+   * @tparam Func A class of functions for creating a record to be inserted.
    * @param stack A stack of traversed nodes.
    * @param key A binary key.
-   * @return An expanded node.
+   * @param partial_key A partial key to be inserted.
+   * @param create A function for creating a payload record or a child node
+   * (called only after the required nodes are locked).
+   * @retval true if the record is inserted.
+   * @retval false if the nodes have been modified (i.e., retry is required).
    */
+  template <class Func>
   auto
-  ExpandNode(  //
+  InsertRecord(  //
       Stack& stack,
-      const uint8_t* key)  //
-      -> Node*
+      const uint8_t* key,
+      const uint8_t partial_key,
+      const Func& create)  //
+      -> bool
   {
-    // create an expanded node
-    auto* node = stack.back().first;
-    auto* new_node = node->Expand();
-
-    // apply the changes to the tree
-    stack.pop_back();
-    if (stack.empty()) {
-      // the root node has been expanded
-      root_ = new_node;
-    } else {
-      // update the parent node
-      auto [parent, parent_offset] = stack.back();
-      parent->UpdateChild(key[parent_offset + parent->GetPrefixLength()], new_node);
+    auto& [node, offset, grd, ver] = stack.back();
+    if (node->HasCapacity()) {
+      auto x_grd = grd.TryLockX(kInsDelMask);
+      if (!x_grd) return false;
+      node->InsertRecord(partial_key, create());
+      VerIncrement<kInsDelMask>(x_grd);
+      return true;
     }
 
+    // the node is full, so lock the parent node to swap the node
+    Node* parent{};
+    size_t parent_key_pos{};
+    XGuard parent_x_grd{};
+    if (stack.size() > 1) {
+      auto& [p_node, p_offset, p_grd, p_ver] = stack[stack.size() - 2];
+      parent_x_grd = p_grd.TryLockX(kInsDelMask);
+      if (!parent_x_grd) return false;
+      parent = p_node;
+      parent_key_pos = p_offset + parent->GetPrefixLength();
+    }
+    auto x_grd = grd.TryLockX(kInsDelMask);
+    if (!x_grd) return false;
+
+    // create an expanded node with a new record before publishing it
+    auto* new_node = node->Expand();
+    new_node->InsertRecord(partial_key, create());
+
+    // apply the changes to the tree
+    if (parent) {
+      parent->UpdateChild(key[parent_key_pos], new_node);
+      VerIncrement<kInsDelMask>(parent_x_grd);
+    } else {
+      root_.store(new_node, kRelease);  // the root node has been expanded
+    }
+    node->SetRemoved();
+    VerIncrement<kSMOMask>(x_grd);
+
     gc_->template AddGarbage<component::NodePage>(node);
-    return new_node;
+    return true;
   }
 
   /**
@@ -1614,7 +1740,7 @@ class Art
       const uint8_t* key)
   {
     // create a shrunk node
-    auto* node = stack.back().first;
+    auto* node = std::get<0>(stack.back());
     auto* new_node = node->Shrink();
 
     // apply the changes to the tree
@@ -1623,10 +1749,11 @@ class Art
       if (!new_node) return;  // keep a root node even if it is empty
 
       // the root node has been shrunk
-      root_ = new_node;
+      root_.store(new_node, kRelease);
     } else {
       // update the parent node
-      auto [parent, parent_offset] = stack.back();
+      auto* parent = std::get<0>(stack.back());
+      const auto parent_offset = std::get<1>(stack.back());
       const auto parent_key = key[parent_offset + parent->GetPrefixLength()];
 
       // swap the old child for the new one
@@ -1646,71 +1773,88 @@ class Art
   /**
    * @brief Create and insert new nodes for a given key/payload pair.
    *
+   * @tparam Func A class of functions for creating a payload record.
    * @param stack A stack of traversed nodes.
    * @param record A record for the given key in the current node (only used
    * if the stack ends with a dummy element).
    * @param key A binary key.
    * @param key_len The length of a key.
-   * @param payload A payload record to be inserted (moved into a new node).
+   * @param create_payload A function for creating a payload record to be
+   * inserted (called only after the required nodes are locked).
+   * @retval true if the new nodes are inserted.
+   * @retval false if the nodes have been modified (i.e., retry is required).
    */
-  void
+  template <class Func>
+  auto
   InsertNewNodes(  //
       Stack& stack,
       RecordRef record,
       const uint8_t* key,
       const size_t key_len,
-      const Record& payload)
+      const Func& create_payload)  //
+      -> bool
   {
-    auto [node, offset] = stack.back();
-    if (!node) {
+    if (!std::get<0>(stack.back())) {
       // the current node has the same prefix
       // create new nodes and insert them into the current node
-      const auto partial_key = key[offset++];
-      auto* new_node = Node4::CreateNodes(key, key_len, offset, payload);
-      stack.pop_back();           // remove a dummy element
-      node = stack.back().first;  // get the current node
+      const auto offset = std::get<1>(stack.back());  // the position of a partial key
+      stack.pop_back();                               // remove a dummy element
+      auto create = [&]() {
+        return Node4::CreateNodes(key, key_len, offset + 1, create_payload());
+      };
+      if (!record) return InsertRecord(stack, key, key[offset], create);
 
-      // check an existing record before insertion
-      if (record) {
-        if (record.HasPayload()) {
-          // the existing key is a prefix of the new key, so move its payload
-          // into the header of the new child
-          new_node->GetPayloadRef().Move(record.Load());
-          record.Move(Record{});
-        } else {
-          // there is a deleted record, so reuse it
-          node->AddDeletedCount(-1);
-        }
-        record.SetChild(new_node);
-        return;
+      // there is an existing record, so swap it for new nodes
+      auto& [node, node_offset, grd, ver] = stack.back();
+      auto x_grd = grd.TryLockX(kInsDelMask);
+      if (!x_grd) return false;
+      auto* new_node = create();
+      if (record.HasPayload()) {
+        // the existing key is a prefix of the new key, so move its payload
+        // into the header of the new child
+        new_node->GetPayloadRef().Move(record.Load());
+        record.Move(Record{});
+      } else {
+        // there is a deleted record, so reuse it
+        node->AddDeletedCount(-1);
       }
-
-      // the key does not exist, so insert a new record
-      if (!node->HasCapacity()) {
-        // the node is full, so swap to a new node with more capacity
-        node = ExpandNode(stack, key);
-      }
-      node->InsertRecord(partial_key, new_node);
-      return;
+      record.SetChild(new_node);
+      VerIncrement<kInsDelMask>(x_grd);
+      return true;
     }
 
-    // the current node does not have the same prefix
-    // create a new inner node with a partial-prefix key, and move the header
-    // payload because it corresponds to the parent's partial key
+    // the current node does not have the same prefix, so lock the parent node
+    // to insert a new inner node between them (note that the root node does
+    // not have any prefix)
+    assert(stack.size() > 1);
+    auto& [parent, parent_offset, parent_grd, parent_ver] = stack[stack.size() - 2];
+    auto parent_x_grd = parent_grd.TryLockX(kInsDelMask);
+    if (!parent_x_grd) return false;
+    auto& [node, node_offset, grd, ver] = stack.back();
+    auto x_grd = grd.TryLockX(kInsDelMask);
+    if (!x_grd) return false;
+
+    // create a new inner node with a partial-prefix key and a payload record
+    auto offset = node_offset;
     const auto match_len = node->GetMatchLengthWithPrefix(key, key_len, offset);
     auto* new_inner = new Node4{key, offset, match_len};
-    new_inner->MovePayloadFrom(node);
+    auto payload = create_payload();
+    offset += match_len;
+    const auto partial_key = key[offset++];
+    Node* new_node{};
+    if (offset < key_len) {
+      new_node = Node4::CreateNodes(key, key_len, offset, payload);
+    }
 
-    // insert the original inner node
+    // move the header payload because it corresponds to the parent's partial
+    // key, and insert the original node
+    new_inner->MovePayloadFrom(node);
     const auto node_key = node->GetPrefixAt(match_len);
     node->ReducePrefix(match_len + 1);
     new_inner->InsertRecord(node_key, node);
 
     // insert new inner/leaf nodes
-    offset += match_len;
-    const auto partial_key = key[offset++];
-    if (offset < key_len) {
-      auto* new_node = Node4::CreateNodes(key, key_len, offset, payload);
+    if (new_node) {
       new_inner->InsertRecord(partial_key, new_node);
     } else if (partial_key == node_key) {
       // the key ends at the original node, so embed the payload in its header
@@ -1720,10 +1864,10 @@ class Art
     }
 
     // update a child pointer in the parent node
-    stack.pop_back();
-    auto [parent, parent_offset] = stack.back();
-    const auto parent_key = key[parent_offset + parent->GetPrefixLength()];
-    parent->UpdateChild(parent_key, new_inner);
+    parent->UpdateChild(key[parent_offset + parent->GetPrefixLength()], new_inner);
+    VerIncrement<kSMOMask>(x_grd);
+    VerIncrement<kInsDelMask>(parent_x_grd);
+    return true;
   }
 
   /*##########################################################################*
@@ -2053,7 +2197,7 @@ class Art
   void
   VerifyEmptiness() const
   {
-    if (root_->GetLiveRecordCount() > 0) [[unlikely]] {
+    if (root_.load(kAcquire)->GetLiveRecordCount() > 0) [[unlikely]] {
       throw std::logic_error{"Bulkloading requires an empty index."};
     }
   }
@@ -2165,7 +2309,7 @@ class Art
   std::shared_ptr<GC> gc_{};
 
   /// @brief The root node of this tree.
-  Node* root_{new Node4{}};
+  std::atomic<Node*> root_{new Node4{}};
 };
 
 /**

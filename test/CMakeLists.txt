@@ -2,6 +2,9 @@
 # Configuration: our libraries
 #------------------------------------------------------------------------------#
 
+# suppress races caused by optimistic reads of node fields
+set(DBGROUP_TEST_TSAN_SUPPRESSIONS "${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp")
+
 FetchContent_Declare(
   index_fixtures
   GIT_REPOSITORY "https://github.com/dbgroup-nagoya-u/index-fixtures"
@@ -38,6 +41,7 @@ endfunction()
 ADD_DBGROUP_TEST("art_test")
 ADD_DBGROUP_TEST("bulkload_failure_test")
 ADD_DBGROUP_TEST("single_thread_test")
+ADD_DBGROUP_TEST("multi_thread_test")
 
 # the failure-injection test replaces the global allocation functions, which
 # conflict with those of AddressSanitizer (leaks are still detected)
