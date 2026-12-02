@@ -66,13 +66,6 @@ constexpr size_t kLevelBitNum = 14;
 /// @brief The maximum length of compressed prefixes embedded in node headers.
 constexpr size_t kMaxPrefixLen = 7;
 
-/// @brief A bit mask for extracting insert/delete versions (the lower ten bits
-/// are for update versions).
-constexpr uint32_t kInsDelMask = 0xFFFF'FC00U;
-
-/// @brief A bit mask for extracting SMO versions.
-constexpr uint32_t kSMOMask = 0xFFF0'0000U;
-
 /*############################################################################*
  * Types for GC
  *############################################################################*/

@@ -19,6 +19,7 @@
 
 // C++ standard libraries
 #include <cstddef>
+#include <cstdint>
 #include <type_traits>
 
 // our libraries
@@ -42,6 +43,17 @@ constexpr size_t kDefaultGCTime = 100;
 
 /// @brief The default number of worker threads for garbage collection.
 constexpr size_t kDefaultGCThreadNum = 1;
+
+/*############################################################################*
+ * Global constants
+ *############################################################################*/
+
+/// @brief A bit mask for extracting insert/delete versions (the lower ten bits
+/// are for update versions).
+constexpr uint32_t kInsDelMask = 0xFFFF'FC00U;
+
+/// @brief A bit mask for extracting SMO versions (the upper twelve bits).
+constexpr uint32_t kSMOMask = 0xFFF0'0000U;
 
 /*############################################################################*
  * Global utilities
