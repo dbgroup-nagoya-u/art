@@ -234,6 +234,20 @@ class ArtFixture : public testing::Test
   }
 
   /**
+   * @param index A target index.
+   * @param key A variable-length key.
+   * @return The deleted payload if it exists.
+   */
+  static auto
+  Delete(  //
+      VarIndex& index,
+      std::string key)  //
+      -> std::optional<Payload>
+  {
+    return index.Delete(key.data(), key.size());
+  }
+
+  /**
    * @param cap The capacity of a node.
    * @return Partial keys that fill a node with a given capacity and include
    * both 0x00 and 0xFF.
@@ -316,6 +330,97 @@ class ArtFixture : public testing::Test
       EXPECT_EQ(read(id), MakePayload(id));
     }
   }
+
+  /**
+   * @brief Insert and delete the same keys from multiple threads while other
+   * threads read them, and verify the results.
+   *
+   * Each writer inserts all the keys, deletes all of them, and then inserts
+   * them again in random order. Since each key is inserted and deleted by
+   * multiple threads, the number of successful insertions minus that of
+   * successful deletions must equal the number of remaining keys.
+   *
+   * @tparam InsertFunc A class of functions for inserting the i-th key.
+   * @tparam DeleteFunc A class of functions for deleting the i-th key.
+   * @tparam ReadFunc A class of functions for reading the i-th key.
+   * @param key_num The number of keys.
+   * @param insert A function for inserting the i-th key with its payload.
+   * @param del A function for deleting the i-th key.
+   * @param read A function for reading the i-th key.
+   */
+  template <class InsertFunc, class DeleteFunc, class ReadFunc>
+  static void
+  VerifyConcurrentInsertsAndDeletes(  //
+      const size_t key_num,
+      const InsertFunc& insert,
+      const DeleteFunc& del,
+      const ReadFunc& read)
+  {
+    std::atomic_size_t inserted{0};
+    std::atomic_size_t deleted{0};
+    std::atomic_size_t mismatched{0};
+    std::atomic_bool done{false};
+
+    auto writer = [&](const size_t seed) {
+      std::mt19937_64 rand{seed};
+      std::vector<size_t> ids(key_num);
+      std::iota(ids.begin(), ids.end(), 0);
+      for (const auto is_insert : {true, false, true}) {
+        std::shuffle(ids.begin(), ids.end(), rand);
+        for (const auto id : ids) {
+          if (is_insert) {
+            if (const auto& old = insert(id); !old) {
+              inserted.fetch_add(1, std::memory_order_relaxed);
+            } else if (*old != MakePayload(id)) {
+              mismatched.fetch_add(1, std::memory_order_relaxed);
+            }
+          } else if (const auto& old = del(id); old) {
+            deleted.fetch_add(1, std::memory_order_relaxed);
+            if (*old != MakePayload(id)) {
+              mismatched.fetch_add(1, std::memory_order_relaxed);
+            }
+          }
+        }
+      }
+    };
+    auto reader = [&](const size_t seed) {
+      std::mt19937_64 rand{seed};
+      std::uniform_int_distribution<size_t> dist{0, key_num - 1};
+      while (!done.load(std::memory_order_acquire)) {
+        const auto id = dist(rand);
+        if (const auto& val = read(id); val && *val != MakePayload(id)) {
+          mismatched.fetch_add(1, std::memory_order_relaxed);
+        }
+      }
+    };
+
+    std::vector<std::thread> readers{};
+    for (size_t i = 0; i < kReaderNum; ++i) {
+      readers.emplace_back(reader, i);
+    }
+    std::vector<std::thread> writers{};
+    for (size_t i = 0; i < kWriterNum; ++i) {
+      writers.emplace_back(writer, kReaderNum + i);
+    }
+    for (auto& t : writers) {
+      t.join();
+    }
+    done.store(true, std::memory_order_release);
+    for (auto& t : readers) {
+      t.join();
+    }
+
+    size_t remaining = 0;
+    for (size_t id = 0; id < key_num; ++id) {
+      if (const auto& val = read(id); val) {
+        ++remaining;
+        EXPECT_EQ(*val, MakePayload(id));
+      }
+    }
+    EXPECT_EQ(mismatched.load(), 0);
+    EXPECT_EQ(inserted.load() - deleted.load(), remaining);
+    EXPECT_GT(remaining, 0);  // the last insertions must leave some keys
+  }
 };
 
 /*############################################################################*
@@ -367,6 +472,101 @@ TYPED_TEST(ArtFixture, InsertHandlesPrefixKeys)
   EXPECT_EQ(TestFixture::Insert(index, long_key, 3), TestFixture::MakePayload(0));
 }
 
+TYPED_TEST(ArtFixture, DeleteLongerKeyKeepsShorterKey)
+{
+  typename TestFixture::VarIndex index{};
+  auto short_key = TestFixture::MakeKey(16);
+  auto long_key = TestFixture::MakeKey(17);
+  EXPECT_FALSE(TestFixture::Insert(index, short_key, 1));
+  EXPECT_FALSE(TestFixture::Insert(index, long_key, 2));
+
+  EXPECT_EQ(TestFixture::Delete(index, long_key), TestFixture::MakePayload(2));
+  EXPECT_FALSE(TestFixture::Delete(index, long_key));
+  EXPECT_EQ(TestFixture::Read(index, short_key), TestFixture::MakePayload(1));
+  EXPECT_FALSE(TestFixture::Read(index, long_key));
+
+  // the longer key can be inserted again
+  EXPECT_FALSE(TestFixture::Insert(index, long_key, 3));
+  EXPECT_EQ(TestFixture::Read(index, short_key), TestFixture::MakePayload(1));
+  EXPECT_EQ(TestFixture::Read(index, long_key), TestFixture::MakePayload(3));
+}
+
+TYPED_TEST(ArtFixture, DeleteShorterKeyKeepsLongerKey)
+{
+  typename TestFixture::VarIndex index{};
+  auto short_key = TestFixture::MakeKey(16);
+  auto long_key = TestFixture::MakeKey(17);
+  EXPECT_FALSE(TestFixture::Insert(index, short_key, 1));
+  EXPECT_FALSE(TestFixture::Insert(index, long_key, 2));
+
+  EXPECT_EQ(TestFixture::Delete(index, short_key), TestFixture::MakePayload(1));
+  EXPECT_FALSE(TestFixture::Delete(index, short_key));
+  EXPECT_FALSE(TestFixture::Read(index, short_key));
+  EXPECT_EQ(TestFixture::Read(index, long_key), TestFixture::MakePayload(2));
+
+  // the shorter key can be inserted again
+  EXPECT_FALSE(TestFixture::Insert(index, short_key, 3));
+  EXPECT_EQ(TestFixture::Read(index, short_key), TestFixture::MakePayload(3));
+  EXPECT_EQ(TestFixture::Read(index, long_key), TestFixture::MakePayload(2));
+}
+
+TYPED_TEST(ArtFixture, DeletingPrefixKeysRemovesEmptyNodesAndKeepsOthers)
+{
+  typename TestFixture::VarIndex index{};
+  typename TestFixture::VarIndex expected{};
+  auto short_key = TestFixture::MakeKey(16);
+  auto long_key = TestFixture::MakeKey(17);
+  auto other_key = TestFixture::MakeKey(2, 'z');
+  EXPECT_FALSE(TestFixture::Insert(index, other_key, 0));
+  EXPECT_FALSE(TestFixture::Insert(expected, other_key, 0));
+
+  for (const auto long_first : {true, false}) {
+    EXPECT_FALSE(TestFixture::Insert(index, short_key, 1));
+    EXPECT_FALSE(TestFixture::Insert(index, long_key, 2));
+
+    // the node with the header payload becomes empty after the deletions
+    if (long_first) {
+      EXPECT_EQ(TestFixture::Delete(index, long_key), TestFixture::MakePayload(2));
+      EXPECT_EQ(TestFixture::Delete(index, short_key), TestFixture::MakePayload(1));
+    } else {
+      EXPECT_EQ(TestFixture::Delete(index, short_key), TestFixture::MakePayload(1));
+      EXPECT_EQ(TestFixture::Delete(index, long_key), TestFixture::MakePayload(2));
+    }
+    EXPECT_FALSE(TestFixture::Read(index, short_key));
+    EXPECT_FALSE(TestFixture::Read(index, long_key));
+    EXPECT_EQ(TestFixture::Read(index, other_key), TestFixture::MakePayload(0));
+
+    // the empty nodes have been removed (the root keeps a deleted record)
+    EXPECT_EQ(index.MemoryUsage().second, expected.MemoryUsage().second);
+  }
+}
+
+TYPED_TEST(ArtFixture, InsertAfterDeletingAllPrefixKeysSucceeds)
+{
+  constexpr size_t kMaxLen = 20;
+  typename TestFixture::VarIndex index{};
+  const auto empty_usage = index.MemoryUsage();
+  for (size_t len = 1; len <= kMaxLen; ++len) {
+    EXPECT_FALSE(TestFixture::Insert(index, TestFixture::MakeKey(len), len));
+  }
+
+  // delete the keys with even lengths first, and then odd ones
+  for (const size_t first : {2, 1}) {
+    for (size_t len = first; len <= kMaxLen; len += 2) {
+      EXPECT_EQ(TestFixture::Delete(index, TestFixture::MakeKey(len)),
+                TestFixture::MakePayload(len));
+    }
+  }
+  for (size_t len = 1; len <= kMaxLen; ++len) {
+    EXPECT_FALSE(TestFixture::Read(index, TestFixture::MakeKey(len)));
+  }
+  EXPECT_EQ(index.MemoryUsage().second, empty_usage.second);  // only the root remains
+
+  auto key = TestFixture::MakeKey(kMaxLen);
+  EXPECT_FALSE(TestFixture::Insert(index, key, 0));
+  EXPECT_EQ(TestFixture::Read(index, key), TestFixture::MakePayload(0));
+}
+
 /*############################################################################*
  * Test definitions: node types
  *############################################################################*/
@@ -398,6 +598,54 @@ TYPED_TEST(ArtFixture, InsertedKeysCanBeReadAfterExpandingNodes)
     EXPECT_EQ(index.Read(key), TestFixture::MakePayload(key));
   }
   EXPECT_FALSE(index.Read(kRecNum));
+}
+
+TYPED_TEST(ArtFixture, DeletedKeysCanBeInsertedAgainInEachNodeType)
+{
+  for (const auto cap : kNodeCapacities) {
+    typename TestFixture::FixIndex index{};
+    for (uint64_t key = 0; key < cap; ++key) {
+      EXPECT_FALSE(index.Insert(key, TestFixture::MakePayload(key))) << "cap: " << cap;
+    }
+
+    for (uint64_t key = 0; key < cap; ++key) {
+      EXPECT_EQ(index.Delete(key), TestFixture::MakePayload(key)) << "cap: " << cap;
+      EXPECT_FALSE(index.Delete(key)) << "cap: " << cap;
+      EXPECT_FALSE(index.Read(key)) << "cap: " << cap;
+      EXPECT_FALSE(index.Insert(key, TestFixture::MakePayload(key + 1))) << "cap: " << cap;
+    }
+
+    for (uint64_t key = 0; key < cap; ++key) {
+      EXPECT_EQ(index.Read(key), TestFixture::MakePayload(key + 1)) << "cap: " << cap;
+    }
+  }
+}
+
+TYPED_TEST(ArtFixture, InsertAfterDeletingAllRecordsSucceeds)
+{
+  typename TestFixture::FixIndex index{};
+  const auto empty_usage = index.MemoryUsage();
+  for (uint64_t key = 0; key < kRecNum; ++key) {
+    EXPECT_FALSE(index.Insert(key, TestFixture::MakePayload(key)));
+  }
+
+  // delete all the records to shrink nodes
+  for (uint64_t key = 0; key < kRecNum; ++key) {
+    EXPECT_EQ(index.Delete(key), TestFixture::MakePayload(key));
+    EXPECT_FALSE(index.Read(key));
+    if (key + 1 < kRecNum) {
+      EXPECT_EQ(index.Read(kRecNum - 1), TestFixture::MakePayload(kRecNum - 1));
+    }
+  }
+  EXPECT_EQ(index.MemoryUsage(), empty_usage);  // only the empty root remains
+
+  // insert the records again
+  for (uint64_t key = 0; key < kRecNum; ++key) {
+    EXPECT_FALSE(index.Insert(key, TestFixture::MakePayload(key)));
+  }
+  for (uint64_t key = 0; key < kRecNum; ++key) {
+    EXPECT_EQ(index.Read(key), TestFixture::MakePayload(key));
+  }
 }
 
 /*############################################################################*
@@ -708,6 +956,38 @@ TYPED_TEST(ArtFixture, ConcurrentInsertsOfPrefixKeysAreConsistent)
       [&](const size_t id) { return TestFixture::Read(index, keys[id]); });
 }
 
+TYPED_TEST(ArtFixture, ConcurrentInsertsAndDeletesOfRandomKeysAreConsistent)
+{
+  // random keys cause node expansion, shrinking, and removal
+  typename TestFixture::FixIndex index{};
+  std::vector<uint64_t> keys(kConcurrentKeyNum);
+  std::generate(keys.begin(), keys.end(), std::mt19937_64{0});
+
+  TestFixture::VerifyConcurrentInsertsAndDeletes(
+      kConcurrentKeyNum,
+      [&](const size_t id) {
+        return index.Insert(keys[id], TestFixture::MakePayload(id), sizeof(uint64_t));
+      },
+      [&](const size_t id) { return index.Delete(keys[id], sizeof(uint64_t)); },
+      [&](const size_t id) { return index.Read(keys[id], sizeof(uint64_t)); });
+}
+
+TYPED_TEST(ArtFixture, ConcurrentInsertsAndDeletesOfPrefixKeysAreConsistent)
+{
+  // decimal keys delete payloads in headers and remove empty nodes
+  typename TestFixture::VarIndex index{};
+  std::vector<std::string> keys{};
+  keys.reserve(kConcurrentKeyNum);
+  for (size_t id = 0; id < kConcurrentKeyNum; ++id) {
+    keys.emplace_back(std::to_string(id));
+  }
+
+  TestFixture::VerifyConcurrentInsertsAndDeletes(
+      kConcurrentKeyNum, [&](const size_t id) { return TestFixture::Insert(index, keys[id], id); },
+      [&](const size_t id) { return TestFixture::Delete(index, keys[id]); },
+      [&](const size_t id) { return TestFixture::Read(index, keys[id]); });
+}
+
 /*############################################################################*
  * Test definitions: key lengths
  *############################################################################*/
@@ -770,6 +1050,11 @@ TEST(ArtPayloadTest, PayloadsWithMSBAreNotMistakenForChildren)
     EXPECT_EQ(index.Insert(key, 1UL), payloads[key]);
   }
   EXPECT_FALSE(index.Read(payloads.size()));
+
+  for (uint64_t key = 0; key < payloads.size(); ++key) {
+    EXPECT_EQ(index.Delete(key), payloads[key]);
+    EXPECT_FALSE(index.Read(key));
+  }
 }
 
 TEST(ArtPayloadTest, WordSizePayloadsAreInlinedIfDeclared)
@@ -929,6 +1214,24 @@ TEST_F(VarPayloadFixture, PayloadsInHeadersReturnCorrectLengths)
   EXPECT_FALSE(index_.Insert(key.data(), key.size(), payload.data(), payload.size(), &old));
   ASSERT_EQ(old.len, 1);
   EXPECT_EQ(Read(key), MakePayload(1, 1));
+}
+
+TEST_F(VarPayloadFixture, DeleteReturnsPayloadsWithCorrectLengths)
+{
+  const std::vector<size_t> lengths = {0, 1, 8, 9, kMaxVarPaySize};
+  for (size_t i = 0; i < lengths.size(); ++i) {
+    EXPECT_TRUE(Insert(std::to_string(i), MakePayload(lengths[i], i)));
+  }
+  for (size_t i = 0; i < lengths.size(); ++i) {
+    auto key = std::to_string(i);
+    PayloadBuf old{};
+    EXPECT_TRUE(index_.Delete(key.data(), key.size(), &old));
+    EXPECT_EQ(std::vector<std::byte>(&(old.data[0]), &(old.data[0]) + old.len),
+              MakePayload(lengths[i], i))
+        << "length: " << lengths[i];
+    EXPECT_FALSE(index_.Delete(key.data(), key.size()));
+    EXPECT_FALSE(Read(key));
+  }
 }
 
 TEST_F(VarPayloadFixture, InvalidPayloadLengthsThrowExceptions)

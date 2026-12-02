@@ -105,6 +105,7 @@
     "endforeach",
     "endfunction",
     "fsanitize",
+    "grds",
     "gtest",
     "hicpp",
     "ICDE",

@@ -175,20 +175,26 @@ class NodeHeader
   }
 
   /**
-   * @retval true if this node can shrink to a smaller one.
+   * @param del_num The number of records to be deleted.
+   * @param del_header A flag for indicating the payload in a header will be
+   * deleted.
+   * @retval true if this node can shrink to a smaller one (after the given
+   * deletion).
    * @retval false otherwise.
    * @note Node4 can shrink (i.e., be removed) only if it has neither records
    * nor a payload in its header.
    */
   [[nodiscard]]
   constexpr auto
-  CanShrink() const  //
+  CanShrink(  //
+      const size_t del_num = 0,
+      const bool del_header = false) const  //
       -> bool
   {
-    const auto actual_rec_count = GetLiveRecordCount();
+    const auto actual_rec_count = GetLiveRecordCount() - del_num;
     switch (GetNodeType()) {
       case kNode4:
-        return actual_rec_count == 0 && !payload_.HasPayload();
+        return actual_rec_count == 0 && (del_header || !payload_.HasPayload());
       case kNode16:
         return actual_rec_count <= k4;
       case kNode48:
@@ -1245,6 +1251,25 @@ class NodeHeader
     Clear()
     {
       SetChild(nullptr);
+    }
+
+    /**
+     * @brief Clear the record and retire its payload via garbage collection.
+     *
+     * Different from `Clear`, this function does not release the payload
+     * immediately because concurrent readers may refer to it.
+     *
+     * @tparam GC A class of garbage collectors.
+     * @param gc A garbage collector for retiring the payload.
+     * @note The record must have a payload.
+     */
+    template <class GC>
+    void
+    Retire(  //
+        GC* gc)
+    {
+      assert(HasPayload());
+      container_->Retire(gc);
     }
 
    private:

@@ -74,10 +74,10 @@ namespace dbgroup::index::art
  * the other payloads are allocated separately.
  * @note Nodes and variable-length payloads are released (not reused) after GC,
  * and only the blocks of fixed-length payloads are reused.
- * @note The read and insert APIs are thread-safe: they use optimistic lock
- * coupling, where readers only verify node versions and writers lock the nodes
- * to be modified. While concurrency control is being introduced, the scan,
- * write, upsert, update, and delete APIs are disabled, and bulkload must not be
+ * @note The read, insert, and delete APIs are thread-safe: they use optimistic
+ * lock coupling, where readers only verify node versions and writers lock the
+ * nodes to be modified. While concurrency control is being introduced, the
+ * scan, write, upsert, and update APIs are disabled, and bulkload must not be
  * called concurrently with other APIs.
  */
 template <class Key,
@@ -332,6 +332,75 @@ class Art
       header_ref.SetPayload(gc, src, pay_len);
       VerIncrement<kInsDelMask>(x_grd);
       return true;
+    }
+  }
+
+  /**
+   * @brief Delete a record using a given key.
+   *
+   * @param[in] key A target key.
+   * @param[in] key_len The length of a target key.
+   * @param[out] old A buffer for storing a deleted payload (ignored if
+   * nullptr).
+   * @retval true if the key exists (i.e., succeeded).
+   * @retval false otherwise.
+   * @throws std::invalid_argument if the key length is invalid.
+   */
+  auto
+  Delete(  //
+      const Key& key,
+      const size_t key_len,
+      PayloadBuf* const old = nullptr)  //
+      -> bool
+  {
+    VerifyKeyLength(key_len);
+    const auto gc_grd = gc_->CreateEpochGuard();
+    const auto* binary_key = ConvertToBinaryData(key);
+
+    Stack stack{};
+    stack.reserve(sizeof(Key));
+    while (true) {
+      const auto offset = SearchTargetNode(stack, binary_key, key_len);
+      if (!std::get<0>(stack.back())) {
+        stack.pop_back();  // remove a dummy element (i.e., the key does not exist)
+      }
+      auto* node = std::get<0>(stack.back());
+      auto& grd = std::get<2>(stack.back());
+
+      Record record{};
+      RecordRef rec_ref{};
+      if (offset + 1 >= key_len && offset >= node->GetLevel()) {
+        // the prefix matched, so search a payload in the current node
+        assert(offset < key_len);
+        rec_ref = node->SearchRecord(binary_key[offset]);
+        if (rec_ref) {
+          record = rec_ref.Load();
+        }
+      }
+
+      if (record.HasPayload()) {
+        if (DeletePayload(stack, binary_key, rec_ref, old)) return true;
+        continue;
+      }
+      if (!record.HasChild()) {  // the key does not exist
+        if (grd.VerifyVersion(kInsDelMask)) return false;
+        continue;
+      }
+
+      // the child node may have a payload in its header
+      auto* child = record.GetChild();
+      auto child_grd = child->GetGuard();
+      if (!grd.VerifyVersion(kInsDelMask)) continue;
+
+      auto header_ref = child->GetPayloadRef();
+      if (!header_ref.Load().HasPayload()) {
+        if (child_grd.VerifyVersion(kInsDelMask)) return false;
+        continue;
+      }
+      const auto child_ver = child_grd.GetVersion();
+      stack.emplace_back(child, offset + 1, std::move(child_grd), child_ver);
+      if (DeletePayload(stack, binary_key, header_ref, old, kInHeader)) return true;
+      stack.pop_back();  // retry from the node with the record
     }
   }
 
@@ -1262,6 +1331,9 @@ class Art
   /// @brief The maximum size of payloads.
   static constexpr size_t kMaxPaySize = component::MaxPaySize<Payload>();
 
+  /// @brief A flag for indicating a header contains a payload.
+  static constexpr bool kInHeader = true;
+
   /*##########################################################################*
    * Internal classes
    *##########################################################################*/
@@ -1729,45 +1801,95 @@ class Art
   }
 
   /**
-   * @brief Shrink a given node to the lower capacity.
+   * @brief Delete a payload in the last node of a given stack.
+   *
+   * If the node becomes small enough, this function swaps it for a smaller
+   * node, or removes it if it becomes empty. Since removing a node deletes a
+   * record from its parent, shrinking may propagate to ancestors. Thus, this
+   * function first finds the highest node to be modified based on the current
+   * record counts, and then locks the nodes from the highest one to the last
+   * one (i.e., in a top-down order). Since the locks verify that the nodes
+   * have not been modified, the predicted modifications are applied as is.
    *
    * @param stack A stack of traversed nodes.
    * @param key A binary key.
+   * @param rec_ref A reference to the payload to be deleted.
+   * @param old A buffer for storing a deleted payload (ignored if nullptr).
+   * @param in_header A flag for indicating the payload is in a header.
+   * @retval true if the payload is deleted.
+   * @retval false if the nodes have been modified (i.e., retry is required).
    */
-  void
-  ShrinkNode(  //
+  auto
+  DeletePayload(  //
       Stack& stack,
-      const uint8_t* key)
+      const uint8_t* key,
+      RecordRef rec_ref,
+      PayloadBuf* const old,
+      const bool in_header = false)  //
+      -> bool
   {
-    // create a shrunk node
-    auto* node = std::get<0>(stack.back());
-    auto* new_node = node->Shrink();
+    // find the highest node to be modified
+    const auto last = stack.size() - 1;
+    auto top = last;
+    auto del_num = in_header ? 0UL : 1UL;
+    auto del_header = in_header;
+    while (top > 0) {
+      auto* node = std::get<0>(stack[top]);
+      if (!node->CanShrink(del_num, del_header)) break;
 
-    // apply the changes to the tree
-    stack.pop_back();
-    if (stack.empty()) {
-      if (!new_node) return;  // keep a root node even if it is empty
+      // the parent node is also modified to swap or remove the node
+      --top;
+      if (node->GetNodeType() != NodeType::kNode4) break;  // the node is only swapped
 
-      // the root node has been shrunk
-      root_.store(new_node, kRelease);
-    } else {
-      // update the parent node
-      auto* parent = std::get<0>(stack.back());
-      const auto parent_offset = std::get<1>(stack.back());
-      const auto parent_key = key[parent_offset + parent->GetPrefixLength()];
-
-      // swap the old child for the new one
-      parent->UpdateChild(parent_key, new_node);
-      if (!new_node) {
-        // the child node is empty, so it has been removed from the tree
-        parent->AddDeletedCount(1);
-        if (parent->CanShrink()) {
-          ShrinkNode(stack, key);  // shrink the parent node recursively
-        }
-      }
+      // the node will be removed, so its parent loses a record
+      del_num = 1;
+      del_header = false;
     }
 
-    gc_->template AddGarbage<component::NodePage>(node);
+    // lock the nodes in a top-down order
+    std::vector<XGuard> x_grds{};
+    x_grds.reserve(last - top + 1);
+    for (auto i = top; i <= last; ++i) {
+      if (!x_grds.emplace_back(std::get<2>(stack[i]).TryLockX(kInsDelMask))) return false;
+    }
+
+    // delete the payload
+    auto* node = std::get<0>(stack[last]);
+    CopyPayload(rec_ref.Load(), old);
+    rec_ref.Retire(gc_.get());
+    if (!in_header) {
+      node->AddDeletedCount(1);
+    }
+    VerIncrement<kInsDelMask>(x_grds.back());
+
+    // shrink the nodes in a bottom-up order (note that the SMO versions must be
+    // incremented after the insert/delete ones)
+    for (auto i = last; node->CanShrink(); --i) {
+      auto* new_node = node->Shrink();
+      if (i == 0) {
+        if (!new_node) break;  // keep a root node even if it is empty
+
+        // the root node has been shrunk
+        root_.store(new_node, kRelease);
+      } else {
+        // swap the node for the new one in the parent node
+        assert(i > top);
+        auto* parent = std::get<0>(stack[i - 1]);
+        const auto parent_key = key[std::get<1>(stack[i - 1]) + parent->GetPrefixLength()];
+        parent->UpdateChild(parent_key, new_node);
+        if (!new_node) {
+          parent->AddDeletedCount(1);  // the empty node has been removed
+        }
+        VerIncrement<kInsDelMask>(x_grds[i - 1 - top]);
+      }
+      node->SetRemoved();
+      VerIncrement<kSMOMask>(x_grds[i - top]);
+      gc_->template AddGarbage<component::NodePage>(node);
+
+      if (new_node || i == 0) break;
+      node = std::get<0>(stack[i - 1]);  // the parent node may become small
+    }
+    return true;
   }
 
   /**
