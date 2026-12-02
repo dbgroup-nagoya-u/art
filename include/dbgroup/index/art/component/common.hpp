@@ -60,13 +60,10 @@ enum BorderConstants : size_t {
  *############################################################################*/
 
 /// @brief The number of bits for representing node levels.
-constexpr size_t kLevelBitNum = 12;
+constexpr size_t kLevelBitNum = 14;
 
 /// @brief The maximum length of compressed prefixes embedded in node headers.
 constexpr size_t kMaxPrefixLen = 7;
-
-/// @brief The number of payload flags in each byte of bitmaps.
-constexpr size_t kFlagNumPerByte = 8;
 
 /*############################################################################*
  * Internal utility classes
@@ -110,34 +107,6 @@ MaxPaySize() noexcept  //
     -> size_t
 {
   return IsVarLenData<T>() ? kMaxVarPaySize : sizeof(T);
-}
-
-/**
- * @param rec_num The number of records in a node.
- * @return The number of bytes for a bitmap of payload flags.
- */
-constexpr auto
-GetFlagBytes(              //
-    const size_t rec_num)  //
-    -> size_t
-{
-  return (rec_num + kFlagNumPerByte - 1) / kFlagNumPerByte;
-}
-
-/**
- * @param flags A bitmap of payload flags.
- * @param pos The position of a word.
- * @retval true if the word is a payload.
- * @retval false otherwise.
- */
-constexpr auto
-HasPayloadAt(  //
-    const uint8_t* flags,
-    const size_t pos)  //
-    -> bool
-{
-  const auto flag_byte = static_cast<uint32_t>(flags[pos / kFlagNumPerByte]);
-  return ((flag_byte >> (pos % kFlagNumPerByte)) & 1U) != 0;
 }
 
 }  // namespace dbgroup::index::art::component

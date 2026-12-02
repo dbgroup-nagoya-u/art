@@ -56,6 +56,38 @@ IsVarLenData<char*>() noexcept  //
   return true;
 }
 
+namespace art
+{
+namespace test
+{
+/**
+ * @brief A word-size payload class that is declared not to use the MSB.
+ *
+ */
+struct InlinedPayload {
+  /// @brief An actual value (must be less than 2^63).
+  uint64_t val{};
+
+  auto operator==(const InlinedPayload&) const -> bool = default;
+};
+
+}  // namespace test
+
+/**
+ * @brief Inline word-size payloads that do not use the MSB in this test.
+ *
+ * @retval true always.
+ */
+template <>
+constexpr auto
+IsInlinable<test::InlinedPayload>() noexcept  //
+    -> bool
+{
+  return true;
+}
+
+}  // namespace art
+
 namespace art::test
 {
 /*############################################################################*
@@ -623,6 +655,30 @@ TEST(ArtPayloadTest, PayloadsWithMSBAreNotMistakenForChildren)
     EXPECT_EQ(index.Insert(key, 1UL), payloads[key]);
   }
   EXPECT_FALSE(index.Read(payloads.size()));
+}
+
+TEST(ArtPayloadTest, WordSizePayloadsAreInlinedIfDeclared)
+{
+  // word-size payloads are not inlined by default
+  static_assert(!IsInlinable<uint64_t>());
+  static_assert(IsInlinable<uint32_t>());
+  static_assert(IsInlinable<InlinedPayload>());
+
+  ArtFixLen<uint64_t, InlinedPayload> index{};
+  ArtFixLen<uint64_t, uint32_t> small_index{};
+  const std::vector<uint64_t> payloads = {0, 1, kMSBValue - 1};
+  for (uint64_t key = 0; key < payloads.size(); ++key) {
+    EXPECT_FALSE(index.Insert(key, InlinedPayload{payloads[key]}));
+    EXPECT_FALSE(small_index.Insert(key, 0U));
+  }
+  for (uint64_t key = 0; key < payloads.size(); ++key) {
+    EXPECT_EQ(index.Read(key), InlinedPayload{payloads[key]});
+    EXPECT_EQ(index.Insert(key, InlinedPayload{}), InlinedPayload{payloads[key]});
+  }
+  EXPECT_FALSE(index.Read(payloads.size()));
+
+  // inlined payloads do not allocate blocks
+  EXPECT_EQ(index.MemoryUsage(), small_index.MemoryUsage());
 }
 
 TEST(ArtPayloadTest, NegativeSignedPayloadsAreReadCorrectly)

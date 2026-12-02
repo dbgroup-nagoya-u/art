@@ -119,6 +119,7 @@
     "NOLINTBEGIN",
     "NOLINTEND",
     "nullptr",
+    "OMCS",
     "pthread",
     "SIMD",
     "STREQUAL",

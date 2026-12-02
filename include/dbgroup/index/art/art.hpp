@@ -67,8 +67,9 @@ namespace dbgroup::index::art
  * @tparam Delta A class for representing delta updates.
  * @note By default, only `std::byte *` keys and payloads are treated as
  * variable-length data (specialize `::dbgroup::index::IsVarLenData` for other
- * types). Fixed-length payloads of at most eight bytes are embedded into nodes,
- * and the other payloads are allocated separately.
+ * types). Payloads accepted by `IsInlinable` (by default, pointers and
+ * fixed-length payloads shorter than eight bytes) are embedded into nodes, and
+ * the other payloads are allocated separately.
  * @note Nodes and variable-length payloads are released (not reused) after GC,
  * and only the blocks of fixed-length payloads are reused.
  * @note The APIs of this class are not thread-safe yet. While concurrency

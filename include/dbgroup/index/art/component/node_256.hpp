@@ -93,7 +93,6 @@ class Node256 : public NodeHeader<Payload, Lock>
       const size_t offset,
       const size_t match_len)
       : Node{kNode256, key, offset, match_len}
-      , payload_flags_{}
       , containers_{}
   {
   }
@@ -108,7 +107,6 @@ class Node256 : public NodeHeader<Payload, Lock>
   explicit constexpr Node256(  //
       const Orig* orig_node)
       : Node{kNode256, orig_node}
-      , payload_flags_{}
       , containers_{}
   {
     for (auto [key, payload] : *orig_node) {
@@ -164,15 +162,14 @@ class Node256 : public NodeHeader<Payload, Lock>
 
   /**
    * @return The actual usage of this node.
-   * @note The usage includes the header, payload flags, and live records (i.e.,
-   * containers).
+   * @note The usage includes the header and live records (i.e., containers).
    */
   [[nodiscard]]
   auto
   Usage() const  //
       -> size_t
   {
-    return sizeof(Node) + sizeof(payload_flags_) + GetLiveRecordCount() * sizeof(Container);
+    return sizeof(Node) + GetLiveRecordCount() * sizeof(Container);
   }
 
   /**
@@ -458,7 +455,7 @@ class Node256 : public NodeHeader<Payload, Lock>
       const size_t pos) const  //
       -> Record
   {
-    return Record{containers_[pos], HasPayloadAt(payload_flags_, pos)};
+    return Record{containers_[pos]};
   }
 
   /**
@@ -471,15 +468,12 @@ class Node256 : public NodeHeader<Payload, Lock>
       const size_t pos)  //
       -> RecordRef
   {
-    return RecordRef{&(containers_[pos]), payload_flags_, pos};
+    return RecordRef{&(containers_[pos])};
   }
 
   /*##########################################################################*
    * Internal member variables
    *##########################################################################*/
-
-  /// @brief A bitmap for indicating each container has a payload.
-  uint8_t payload_flags_[GetFlagBytes(k256)];
 
   /// @brief A container region.
   Container containers_[k256];

@@ -18,6 +18,8 @@
 #define ART_DBGROUP_INDEX_ART_COMPONENT_NODE_HEADER_HPP_
 
 // C++ standard libraries
+#include <bit>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -61,21 +63,20 @@ class NodeHeader
    * payload and retains its address. A block for a variable-length payload
    * begins with the length of the payload.
    *
-   * @note This class does not know whether its word is a node pointer or a
-   * payload. Each node maintains flags for distinguishing them, and `Record`
-   * and `RecordRef` combine a word with its flag.
+   * @note The MSB of a word indicates that the word contains a payload (i.e.,
+   * an inlined payload or the address of a payload block). Thus, inlined
+   * payloads must not use the MSB (see `IsInlinable`), and node pointers never
+   * set it.
    */
   class Container;
 
   /**
-   * @brief A class for representing a copy of a record (i.e., a word and its
-   * flag).
+   * @brief A class for representing a copy of a record (i.e., a word).
    */
   class Record;
 
   /**
-   * @brief A class for referring to a record (i.e., a word and its flag) in a
-   * node.
+   * @brief A class for referring to a record (i.e., a word) in a node.
    */
   class RecordRef;
 
@@ -106,7 +107,7 @@ class NodeHeader
       , record_count_{0}
       , deleted_count_{0}
       , level_{orig_node->level_}
-      , payload_flag_{orig_node->payload_flag_}
+      , keys_{}
       , lock_{}
       , prefix_{orig_node->prefix_}
       , payload_{orig_node->payload_}
@@ -131,7 +132,7 @@ class NodeHeader
       , record_count_{0}
       , deleted_count_{0}
       , level_{static_cast<uint32_t>(offset) + static_cast<uint32_t>(match_len)}
-      , payload_flag_{0}
+      , keys_{}
       , lock_{}
       , prefix_{}
       , payload_{}
@@ -187,7 +188,7 @@ class NodeHeader
     const auto actual_rec_count = GetLiveRecordCount();
     switch (GetNodeType()) {
       case kNode4:
-        return actual_rec_count == 0 && payload_flag_ == 0;
+        return actual_rec_count == 0 && !payload_.HasPayload();
       case kNode16:
         return actual_rec_count <= k4;
       case kNode48:
@@ -274,7 +275,7 @@ class NodeHeader
   GetRecord() const  //
       -> Record
   {
-    return Record{payload_, payload_flag_ != 0};
+    return Record{payload_};
   }
 
   /**
@@ -285,7 +286,7 @@ class NodeHeader
   GetPayloadRef()  //
       -> RecordRef
   {
-    return RecordRef{&payload_, &payload_flag_, 0};
+    return RecordRef{&payload_};
   }
 
   /*##########################################################################*
@@ -337,9 +338,7 @@ class NodeHeader
       NodeHeader* node)
   {
     payload_ = node->payload_;
-    payload_flag_ = node->payload_flag_;
     node->payload_.Clear();
-    node->payload_flag_ = 0;
   }
 
   /*##########################################################################*
@@ -544,6 +543,30 @@ class NodeHeader
     }
 
     /**
+     * @retval true if this word contains a node pointer.
+     * @retval false otherwise.
+     */
+    [[nodiscard]]
+    constexpr auto
+    HasChild() const  //
+        -> bool
+    {
+      return word_ != 0 && (word_ & kPayloadFlag) == 0;
+    }
+
+    /**
+     * @retval true if this word contains a payload.
+     * @retval false otherwise.
+     */
+    [[nodiscard]]
+    constexpr auto
+    HasPayload() const  //
+        -> bool
+    {
+      return (word_ & kPayloadFlag) != 0;
+    }
+
+    /**
      * @return The node pointer in this word.
      */
     [[nodiscard]]
@@ -552,21 +575,6 @@ class NodeHeader
         -> NodeHeader*
     {
       return reinterpret_cast<NodeHeader*>(word_);
-    }
-
-    /**
-     * @return The address of the payload in this word or its block.
-     */
-    [[nodiscard]]
-    auto
-    GetPayloadAddr() const  //
-        -> const void*
-    {
-      if constexpr (kIsInline) {
-        return &word_;
-      } else {
-        return GetBlock() + kBlockHeaderLen;
-      }
     }
 
     /**
@@ -613,11 +621,17 @@ class NodeHeader
         void* out) const  //
         -> size_t
     {
-      const auto len = GetPayloadLength();
-      if (len > 0) {
-        std::memcpy(out, GetPayloadAddr(), len);
+      if constexpr (kIsInline) {
+        const auto val = word_ & ~kPayloadFlag;
+        std::memcpy(out, &val, sizeof(Payload));
+        return sizeof(Payload);
+      } else {
+        const auto len = GetPayloadLength();
+        if (len > 0) {
+          std::memcpy(out, GetBlock() + kBlockHeaderLen, len);
+        }
+        return len;
       }
-      return len;
     }
 
     /*########################################################################*
@@ -627,13 +641,14 @@ class NodeHeader
     /**
      * @brief Store a given node pointer into this word.
      *
-     * @param child A node pointer to be stored.
+     * @param child A node pointer to be stored (nullptr clears this word).
      */
     void
     SetChild(  //
         const NodeHeader* child)
     {
       word_ = reinterpret_cast<uint64_t>(child);
+      assert((word_ & kPayloadFlag) == 0);
     }
 
     /**
@@ -654,9 +669,9 @@ class NodeHeader
         const void* payload,
         const size_t pay_len)
     {
+      uint64_t word = 0;
       if constexpr (kIsInline) {
-        word_ = 0;
-        std::memcpy(&word_, payload, sizeof(Payload));
+        std::memcpy(&word, payload, sizeof(Payload));
       } else {
         auto* block = AllocBlock(gc, kBlockHeaderLen + pay_len);
         if constexpr (kIsVarLen) {
@@ -666,8 +681,10 @@ class NodeHeader
         if (pay_len > 0) {
           std::memcpy(block + kBlockHeaderLen, payload, pay_len);
         }
-        word_ = reinterpret_cast<uint64_t>(block);
+        word = reinterpret_cast<uint64_t>(block);
       }
+      assert((word & kPayloadFlag) == 0);  // inlined payloads must not use the MSB
+      word_ = word | kPayloadFlag;
     }
 
     /**
@@ -690,7 +707,7 @@ class NodeHeader
         const size_t pay_len)
     {
       if constexpr (kIsInline) {
-        std::memcpy(&word_, payload, sizeof(Payload));
+        InitPayload(gc, payload, pay_len);
       } else if constexpr (kIsVarLen) {
         auto old = *this;
         InitPayload(gc, payload, pay_len);
@@ -760,6 +777,9 @@ class NodeHeader
     /// @brief The length of headers in payload blocks (i.e., payload lengths).
     static constexpr size_t kBlockHeaderLen = kIsVarLen ? sizeof(uint64_t) : 0;
 
+    /// @brief A flag (i.e., the MSB) for indicating a word contains a payload.
+    static constexpr uint64_t kPayloadFlag = 1UL << 63UL;
+
     /*########################################################################*
      * Internal utilities
      *########################################################################*/
@@ -799,15 +819,23 @@ class NodeHeader
     GetBlock() const  //
         -> std::byte*
     {
-      return reinterpret_cast<std::byte*>(word_);
+      return reinterpret_cast<std::byte*>(word_ & ~kPayloadFlag);
     }
+
+    /*########################################################################*
+     * Static assertions
+     *########################################################################*/
+
+    // inlined payloads are stored in the lower bytes of words, so their MSBs
+    // are unused only in little-endian
+    static_assert(std::endian::native == std::endian::little);
 
     /*########################################################################*
      * Internal member variables
      *########################################################################*/
 
     /// @brief An inlined payload, the address of a payload block, or a node
-    /// pointer.
+    /// pointer (the MSB is set only for payloads).
     uint64_t word_;
   };
 
@@ -828,13 +856,10 @@ class NodeHeader
      * @brief Create a copy of a record.
      *
      * @param container A word in a node.
-     * @param has_payload A flag for indicating the word is a payload.
      */
-    constexpr Record(  //
-        const Container& container,
-        const bool has_payload)
+    constexpr explicit Record(  //
+        const Container& container)
         : container_{container}
-        , has_payload_{has_payload}
     {
     }
 
@@ -864,7 +889,6 @@ class NodeHeader
     {
       Record record{};
       record.container_.InitPayload(gc, payload, pay_len);
-      record.has_payload_ = true;
       return record;
     }
 
@@ -881,7 +905,7 @@ class NodeHeader
     IsEmpty() const  //
         -> bool
     {
-      return !has_payload_ && container_.IsNull();
+      return container_.IsNull();
     }
 
     /**
@@ -893,7 +917,7 @@ class NodeHeader
     HasChild() const  //
         -> bool
     {
-      return !has_payload_ && !container_.IsNull();
+      return container_.HasChild();
     }
 
     /**
@@ -905,7 +929,7 @@ class NodeHeader
     HasPayload() const  //
         -> bool
     {
-      return has_payload_;
+      return container_.HasPayload();
     }
 
     /**
@@ -917,18 +941,6 @@ class NodeHeader
         -> NodeHeader*
     {
       return container_.GetChild();
-    }
-
-    /**
-     * @return The address of the payload in this record.
-     * @note This record must contain a payload.
-     */
-    [[nodiscard]]
-    auto
-    GetPayloadAddr() const  //
-        -> const void*
-    {
-      return container_.GetPayloadAddr();
     }
 
     /**
@@ -952,7 +964,7 @@ class NodeHeader
     GetBlockSize() const  //
         -> size_t
     {
-      return has_payload_ ? container_.GetBlockSize() : 0;
+      return HasPayload() ? container_.GetBlockSize() : 0;
     }
 
     /**
@@ -994,9 +1006,8 @@ class NodeHeader
     void
     ReleasePayload()
     {
-      if (!has_payload_) return;
+      if (!HasPayload()) return;
       container_.ReleasePayload();
-      has_payload_ = false;
     }
 
    private:
@@ -1006,9 +1017,6 @@ class NodeHeader
 
     /// @brief A copied word.
     Container container_{};
-
-    /// @brief A flag for indicating the word is a payload.
-    bool has_payload_{};
   };
 
   class RecordRef
@@ -1028,16 +1036,10 @@ class NodeHeader
      * @brief Create a reference to a record in a node.
      *
      * @param container A word in a node.
-     * @param flags A bitmap for indicating each word is a payload.
-     * @param pos The position of the word.
      */
-    constexpr RecordRef(  //
-        Container* container,
-        uint8_t* flags,
-        const size_t pos)
+    constexpr explicit RecordRef(  //
+        Container* container)
         : container_{container}
-        , flag_{&(flags[pos / kFlagNumPerByte])}
-        , mask_{MaskAt(pos)}
     {
     }
 
@@ -1068,7 +1070,7 @@ class NodeHeader
     Load() const  //
         -> Record
     {
-      return Record{*container_, HasPayload()};
+      return Record{*container_};
     }
 
     /**
@@ -1080,7 +1082,7 @@ class NodeHeader
     HasChild() const  //
         -> bool
     {
-      return !HasPayload() && !container_->IsNull();
+      return container_->HasChild();
     }
 
     /**
@@ -1092,7 +1094,7 @@ class NodeHeader
     HasPayload() const  //
         -> bool
     {
-      return (*flag_ & mask_) != 0;
+      return container_->HasPayload();
     }
 
     /**
@@ -1146,7 +1148,6 @@ class NodeHeader
         container_->UpdatePayload(gc, payload, pay_len);
       } else {
         container_->InitPayload(gc, payload, pay_len);
-        *flag_ |= mask_;
       }
     }
 
@@ -1163,7 +1164,6 @@ class NodeHeader
     {
       if (HasPayload()) {
         container_->ReleasePayload();
-        *flag_ &= ~mask_;
       }
       container_->SetChild(child);
     }
@@ -1181,11 +1181,6 @@ class NodeHeader
         const Record& record)
     {
       *container_ = record.GetContainer();
-      if (record.HasPayload()) {
-        *flag_ |= mask_;
-      } else {
-        *flag_ &= ~mask_;
-      }
     }
 
     /**
@@ -1219,33 +1214,11 @@ class NodeHeader
 
    private:
     /*########################################################################*
-     * Internal utilities
-     *########################################################################*/
-
-    /**
-     * @param pos The position of a word.
-     * @return A bit mask for the flag of the word.
-     */
-    static constexpr auto
-    MaskAt(                //
-        const size_t pos)  //
-        -> uint32_t
-    {
-      return 1U << (pos % kFlagNumPerByte);
-    }
-
-    /*########################################################################*
      * Internal member variables
      *########################################################################*/
 
     /// @brief A word in a node.
     Container* container_{};
-
-    /// @brief A byte that includes the flag of the word.
-    uint8_t* flag_{};
-
-    /// @brief A bit mask for the flag of the word.
-    uint32_t mask_{};
   };
 
  protected:
@@ -1298,14 +1271,19 @@ class NodeHeader
   uint32_t record_count_ : 9;
 
   /// @brief The number of deleted records.
-  uint32_t deleted_count_ : 8;
+  uint32_t deleted_count_ : 6;
 
   /// @brief The level of this node in an entire tree.
   uint32_t level_ : kLevelBitNum;
 
-  /// @brief A flag for indicating the header has a payload.
-  uint8_t payload_flag_;
+ protected:
+  // Node4 places its keys in the rest of the first word of headers (note that
+  // non-static members are laid out in declaration order)
 
+  /// @brief A key region for Node4.
+  uint8_t keys_[k4];
+
+ private:
   /// @brief A lock for concurrency control (the second word of headers).
   /// @note This member is not initialized by the default constructor so that
   /// nodes remain trivially default constructible.

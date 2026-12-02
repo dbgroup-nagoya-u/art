@@ -17,12 +17,36 @@
 // the corresponding header
 #include "dbgroup/index/art/art.hpp"
 
+// C++ standard libraries
+#include <cstdint>
+
 // external libraries
 #include <gtest/gtest.h>
 
 // our libraries
 #include <dbgroup/index_fixtures/index_fixture.hpp>
 #include <dbgroup/index_fixtures/utility.hpp>
+
+namespace dbgroup::index::art
+{
+/*############################################################################*
+ * Specialization for inlining payloads
+ *############################################################################*/
+
+/**
+ * @brief Inline `UInt8` payloads since the fixtures never set their MSB.
+ *
+ * @retval true always.
+ */
+template <>
+constexpr auto
+IsInlinable<uint64_t>() noexcept  //
+    -> bool
+{
+  return true;
+}
+
+}  // namespace dbgroup::index::art
 
 namespace dbgroup::index::test
 {

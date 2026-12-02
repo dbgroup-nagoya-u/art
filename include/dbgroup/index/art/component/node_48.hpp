@@ -99,7 +99,6 @@ class Node48 : public NodeHeader<Payload, Lock>
       const size_t offset,
       const size_t match_len)
       : Node{kNode48, key, offset, match_len}
-      , payload_flags_{}
       , containers_{}
   {
     std::memset(indexes_, -1, k256);
@@ -115,7 +114,6 @@ class Node48 : public NodeHeader<Payload, Lock>
   explicit Node48(  //
       const Orig* orig_node)
       : Node{kNode48, orig_node}
-      , payload_flags_{}
       , containers_{}
   {
     std::memset(indexes_, -1, k256);
@@ -170,16 +168,15 @@ class Node48 : public NodeHeader<Payload, Lock>
 
   /**
    * @return The actual usage of this node.
-   * @note The usage includes the header, the index array, payload flags, and
-   * live records (i.e., containers).
+   * @note The usage includes the header, the index array, and live records
+   * (i.e., containers).
    */
   [[nodiscard]]
   auto
   Usage() const  //
       -> size_t
   {
-    return sizeof(Node) + sizeof(indexes_) + sizeof(payload_flags_)
-           + GetLiveRecordCount() * sizeof(Container);
+    return sizeof(Node) + sizeof(indexes_) + GetLiveRecordCount() * sizeof(Container);
   }
 
   /**
@@ -482,7 +479,7 @@ class Node48 : public NodeHeader<Payload, Lock>
       const size_t pos) const  //
       -> Record
   {
-    return Record{containers_[pos], HasPayloadAt(payload_flags_, pos)};
+    return Record{containers_[pos]};
   }
 
   /**
@@ -495,7 +492,7 @@ class Node48 : public NodeHeader<Payload, Lock>
       const size_t pos)  //
       -> RecordRef
   {
-    return RecordRef{&(containers_[pos]), payload_flags_, pos};
+    return RecordRef{&(containers_[pos])};
   }
 
   /*##########################################################################*
@@ -504,9 +501,6 @@ class Node48 : public NodeHeader<Payload, Lock>
 
   /// @brief A key region.
   int8_t indexes_[k256];
-
-  /// @brief A bitmap for indicating each container has a payload.
-  uint8_t payload_flags_[GetFlagBytes(k48)];
 
   /// @brief A container region.
   Container containers_[k48];

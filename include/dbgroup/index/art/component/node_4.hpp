@@ -61,6 +61,7 @@ class Node4 : public NodeHeader<Payload, Lock>
   using Node::GetLiveRecordCount;
   using Node::GetRecordCount;
   using Node::HasCapacity;
+  using Node::keys_;
 
  public:
   /*##########################################################################*
@@ -99,8 +100,6 @@ class Node4 : public NodeHeader<Payload, Lock>
       const size_t offset,
       const size_t match_len)
       : Node{kNode4, key, offset, match_len}
-      , keys_{}
-      , payload_flags_{}
       , containers_{}
   {
   }
@@ -115,8 +114,6 @@ class Node4 : public NodeHeader<Payload, Lock>
   explicit constexpr Node4(  //
       const Orig* orig_node)
       : Node{kNode4, orig_node}
-      , keys_{}
-      , payload_flags_{}
       , containers_{}
   {
     for (auto [key, payload] : *orig_node) {
@@ -208,16 +205,15 @@ class Node4 : public NodeHeader<Payload, Lock>
 
   /**
    * @return The actual usage of this node.
-   * @note The usage includes the header, payload flags, and live records (i.e.,
-   * partial keys and containers).
+   * @note The usage includes the header (which contains partial keys) and live
+   * records (i.e., containers).
    */
   [[nodiscard]]
   auto
   Usage() const  //
       -> size_t
   {
-    return sizeof(Node) + sizeof(payload_flags_)
-           + GetLiveRecordCount() * (sizeof(uint8_t) + sizeof(Container));
+    return sizeof(Node) + GetLiveRecordCount() * sizeof(Container);
   }
 
   /**
@@ -550,7 +546,7 @@ class Node4 : public NodeHeader<Payload, Lock>
       const size_t pos) const  //
       -> Record
   {
-    return Record{containers_[pos], HasPayloadAt(payload_flags_, pos)};
+    return Record{containers_[pos]};
   }
 
   /**
@@ -563,18 +559,12 @@ class Node4 : public NodeHeader<Payload, Lock>
       const size_t pos)  //
       -> RecordRef
   {
-    return RecordRef{&(containers_[pos]), payload_flags_, pos};
+    return RecordRef{&(containers_[pos])};
   }
 
   /*##########################################################################*
    * Internal member variables
    *##########################################################################*/
-
-  /// @brief A key region.
-  uint8_t keys_[k4];
-
-  /// @brief A bitmap for indicating each container has a payload.
-  uint8_t payload_flags_[GetFlagBytes(k4)];
 
   /// @brief A container region.
   Container containers_[k4];

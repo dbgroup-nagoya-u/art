@@ -108,7 +108,6 @@ class Node16 : public NodeHeader<Payload, Lock>
       const size_t match_len)
       : Node{kNode16, key, offset, match_len}
       , keys_{}
-      , payload_flags_{}
       , containers_{}
   {
   }
@@ -124,7 +123,6 @@ class Node16 : public NodeHeader<Payload, Lock>
       const Orig* orig_node)
       : Node{kNode16, orig_node}
       , keys_{}
-      , payload_flags_{}
       , containers_{}
   {
     for (auto [key, payload] : *orig_node) {
@@ -178,16 +176,15 @@ class Node16 : public NodeHeader<Payload, Lock>
 
   /**
    * @return The actual usage of this node.
-   * @note The usage includes the header, payload flags, and live records (i.e.,
-   * partial keys and containers).
+   * @note The usage includes the header and live records (i.e., partial keys
+   * and containers).
    */
   [[nodiscard]]
   auto
   Usage() const  //
       -> size_t
   {
-    return sizeof(Node) + sizeof(payload_flags_)
-           + GetLiveRecordCount() * (sizeof(uint8_t) + sizeof(Container));
+    return sizeof(Node) + GetLiveRecordCount() * (sizeof(uint8_t) + sizeof(Container));
   }
 
   /**
@@ -543,7 +540,7 @@ class Node16 : public NodeHeader<Payload, Lock>
       const size_t pos) const  //
       -> Record
   {
-    return Record{containers_[pos], HasPayloadAt(payload_flags_, pos)};
+    return Record{containers_[pos]};
   }
 
   /**
@@ -556,7 +553,7 @@ class Node16 : public NodeHeader<Payload, Lock>
       const size_t pos)  //
       -> RecordRef
   {
-    return RecordRef{&(containers_[pos]), payload_flags_, pos};
+    return RecordRef{&(containers_[pos])};
   }
 
   /*##########################################################################*
@@ -565,9 +562,6 @@ class Node16 : public NodeHeader<Payload, Lock>
 
   /// @brief A key region.
   uint8_t keys_[k16];
-
-  /// @brief A bitmap for indicating each container has a payload.
-  uint8_t payload_flags_[GetFlagBytes(k16)];
 
   /// @brief A container region.
   Container containers_[k16];

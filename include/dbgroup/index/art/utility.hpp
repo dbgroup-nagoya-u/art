@@ -77,6 +77,14 @@ struct alignas(alignof(Payload)) Block {
  *############################################################################*/
 
 /**
+ * @brief Check whether a given class can be inlined into a word.
+ *
+ * ARTs use the MSB of a word to distinguish payloads from child nodes, so
+ * inlined payloads must not use the MSB. By default, this function accepts
+ * pointers and classes shorter than a word. To inline other classes (e.g.,
+ * `uint64_t`), specialize this function and ensure that no payload sets the
+ * MSB (i.e., the most significant bit of the word loaded in little-endian).
+ *
  * @tparam T A target class.
  * @retval true if a given class is inlinable into a word region.
  * @retval false otherwise.
@@ -87,7 +95,9 @@ constexpr auto
 IsInlinable() noexcept  //
     -> bool
 {
-  return !IsVarLenData<T>() && sizeof(T) <= kWordSize && std::is_trivially_copyable_v<T>;
+  return !IsVarLenData<T>()                                  //
+         && (std::is_pointer_v<T> || sizeof(T) < kWordSize)  //
+         && std::is_trivially_copyable_v<T>;
 }
 
 }  // namespace dbgroup::index::art
