@@ -266,18 +266,19 @@ class Art
     VerifyPayloadLength(pay_len);
     const auto* binary_key = ConvertToBinaryData(key);
     const void* src = GetSrcAddr(payload);
-    auto&& stack = SearchTargetNode(binary_key, key_len);
+    RecordRef record{};
+    auto&& stack = SearchTargetNode(binary_key, key_len, &record);
     auto [node, offset] = stack.back();
     if (offset < key_len - 1 || offset < node->GetLevel()) {
       // prefix matching failed
-      InsertNewNodes(stack, binary_key, key_len, Record::FromPayload(src, pay_len));
+      InsertNewNodes(stack, record, binary_key, key_len, Record::FromPayload(src, pay_len));
       return false;
     }
 
     if (offset < key_len) {
       // a node may have a payload in its record region
       const auto partial_key = binary_key[offset];
-      auto record = node->SearchRecord(partial_key);
+      record = node->SearchRecord(partial_key);
       if (!record) {
         // the key does not exist, so insert a new record
         if (!node->HasCapacity()) {
@@ -338,18 +339,19 @@ class Art
     VerifyPayloadLength(pay_len);
     const auto* binary_key = ConvertToBinaryData(key);
     const void* src = GetSrcAddr(payload);
-    auto&& stack = SearchTargetNode(binary_key, key_len);
+    RecordRef record{};
+    auto&& stack = SearchTargetNode(binary_key, key_len, &record);
     auto [node, offset] = stack.back();
     if (offset < key_len - 1 || offset < node->GetLevel()) {
       // prefix matching failed
-      InsertNewNodes(stack, binary_key, key_len, Record::FromPayload(src, pay_len));
+      InsertNewNodes(stack, record, binary_key, key_len, Record::FromPayload(src, pay_len));
       return true;
     }
 
     if (offset < key_len) {
       // a node may have a payload in its record region
       const auto partial_key = binary_key[offset];
-      auto record = node->SearchRecord(partial_key);
+      record = node->SearchRecord(partial_key);
       if (!record) {
         // the key does not exist, so insert a new record
         if (!node->HasCapacity()) {
@@ -1657,14 +1659,19 @@ class Art
    * returned stack will contain only nodes with the same prefix as the given
    * key.
    *
-   * @param key A binary key.
-   * @param key_len The length of a key.
+   * @param[in] key A binary key.
+   * @param[in] key_len The length of a key.
+   * @param[out] record A record that is not a child node at the end of the
+   * returned stack (ignored if nullptr).
    * @return A stack of traversed nodes with its offset.
+   * @note `record` is set only if the returned stack ends with a dummy element
+   * (i.e., there is no child node for the given key in an intermediate level).
    */
   auto
   SearchTargetNode(  //
       const uint8_t* key,
-      const int64_t key_len) const  //
+      const int64_t key_len,
+      RecordRef* const record = nullptr) const  //
       -> Stack
   {
     Stack stack{};
@@ -1681,12 +1688,15 @@ class Art
       }
 
       // go down to the next level
-      const auto record = node->SearchRecord(key[offset]);
-      if (!record || !record.HasChild()) {
+      const auto rec = node->SearchRecord(key[offset]);
+      if (!rec || !rec.HasChild()) {
         stack.emplace_back(nullptr, offset);  // set a dummy pointer with offset
+        if (record) {
+          *record = rec;  // reuse the result in InsertNewNodes
+        }
         break;
       }
-      node = record.GetChild();
+      node = rec.GetChild();
       ++offset;
       stack.emplace_back(node, offset);
     }
@@ -1843,6 +1853,8 @@ class Art
    * @brief Create and insert new nodes for a given key/payload pair.
    *
    * @param stack A stack of traversed nodes.
+   * @param record A record for the given key in the current node (only used
+   * if the stack ends with a dummy element).
    * @param key A binary key.
    * @param key_len The length of a key.
    * @param payload A payload record to be inserted (moved into a new node).
@@ -1850,6 +1862,7 @@ class Art
   void
   InsertNewNodes(  //
       Stack& stack,
+      RecordRef record,
       const uint8_t* key,
       const size_t key_len,
       const Record& payload)
@@ -1864,7 +1877,7 @@ class Art
       node = stack.back().first;  // get the current node
 
       // check an existing record before insertion
-      if (auto record = node->SearchRecord(partial_key); record) {
+      if (record) {
         if (record.HasPayload()) {
           // the existing key is a prefix of the new key, so move its payload
           // into the header of the new child
