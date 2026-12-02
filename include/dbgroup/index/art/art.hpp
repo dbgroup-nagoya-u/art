@@ -75,10 +75,10 @@ namespace dbgroup::index::art
  * the other payloads are allocated separately.
  * @note Nodes and variable-length payloads are released (not reused) after GC,
  * and only the blocks of fixed-length payloads are reused.
- * @note The read, insert, and delete APIs are thread-safe: they use optimistic
- * lock coupling, where readers only verify node versions and writers lock the
- * nodes to be modified. While concurrency control is being introduced, the
- * scan, write, upsert, and update APIs are disabled, and bulkload must not be
+ * @note The read, insert, update, and delete APIs are thread-safe: they use
+ * optimistic lock coupling, where readers only verify node versions and writers
+ * lock the nodes to be modified. While concurrency control is being introduced,
+ * the scan, write, and upsert APIs are disabled, and bulkload must not be
  * called concurrently with other APIs.
  */
 template <class Key,
@@ -339,6 +339,59 @@ class Art
   }
 
   /**
+   * @brief Update a record using a given key/payload pair.
+   *
+   * @tparam T A delta-payload class (`Payload` or `Delta`).
+   * @param[in] key A target key.
+   * @param[in] key_len The length of a target key.
+   * @param[in] payload A target payload or delta.
+   * @param[in] pay_len The length of a target payload or delta.
+   * @param[out] old A buffer for storing a previous payload (ignored if
+   * nullptr).
+   * @param[in] merger A function for merging payloads.
+   * @retval true if the key exists (i.e., succeeded).
+   * @retval false otherwise.
+   * @throws std::invalid_argument if the key or payload length is invalid.
+   * @note A delta (i.e., `T` is not `Payload`) requires `merger`.
+   */
+  template <class T = Payload>
+  auto
+  Update(  //
+      const Key& key,
+      const size_t key_len,
+      const std::type_identity_t<T>& payload,
+      const size_t pay_len,
+      PayloadBuf* const old = nullptr,
+      Merger<Payload, T> merger = nullptr)  //
+      -> bool
+  {
+    static_assert(                                               //
+        std::is_same_v<T, Payload> || std::is_same_v<T, Delta>,  //
+        "The update API requires the pre-defined Payload or Delta types.");
+    VerifyKeyLength(key_len);
+    VerifyPayloadLength<T>(pay_len);
+    const auto gc_grd = gc_->CreateEpochGuard();
+    const auto* bin_key = ConvertToBinaryData(key);
+    const void* src = GetSrcAddr(payload);
+
+    Stack stack{};
+    stack.reserve(sizeof(Key));
+    while (true) {
+      const auto [rec_ref, in_hdr] = SearchPayload(stack, bin_key, key_len);
+      if (!rec_ref) return false;  // the key does not exist
+
+      // overwrite the payload (unlocking increments the update version)
+      if (auto x_grd = std::get<2>(stack.back()).TryLockX(kInsDelMask); x_grd) {
+        StorePayload<T>(rec_ref, src, pay_len, old, merger);
+        return true;
+      }
+      if (in_hdr) {
+        stack.pop_back();  // retry from the node with the record
+      }
+    }
+  }
+
+  /**
    * @brief Delete a record using a given key.
    *
    * @param[in] key A target key.
@@ -363,47 +416,13 @@ class Art
     Stack stack{};
     stack.reserve(sizeof(Key));
     while (true) {
-      const auto offset = SearchTargetNode(stack, bin_key, key_len);
-      if (!std::get<0>(stack.back())) {
-        stack.pop_back();  // remove a dummy element (i.e., the key does not exist)
-      }
-      auto* node = std::get<0>(stack.back());
-      auto& grd = std::get<2>(stack.back());
+      const auto [rec_ref, in_hdr] = SearchPayload(stack, bin_key, key_len);
+      if (!rec_ref) return false;  // the key does not exist
 
-      Record record{};
-      RecordRef rec_ref{};
-      if (offset + 1 >= key_len && offset >= node->GetLevel()) {
-        // the prefix matched, so search a payload in the current node
-        assert(offset < key_len);
-        rec_ref = node->SearchRecord(bin_key[offset]);
-        if (rec_ref) {
-          record = rec_ref.Load();
-        }
+      if (DeletePayload(stack, bin_key, rec_ref, old, in_hdr)) return true;
+      if (in_hdr) {
+        stack.pop_back();  // retry from the node with the record
       }
-
-      if (record.HasPayload()) {
-        if (DeletePayload(stack, bin_key, rec_ref, old)) return true;
-        continue;
-      }
-      if (!record.HasChild()) {  // the key does not exist
-        if (grd.VerifyVersion(kInsDelMask)) return false;
-        continue;
-      }
-
-      // the child node may have a payload in its header
-      auto* child = record.GetChild();
-      auto child_grd = child->GetGuard();
-      if (!grd.VerifyVersion(kInsDelMask)) continue;
-
-      auto hdr_ref = child->GetPayloadRef();
-      if (!hdr_ref.Load().HasPayload()) {
-        if (child_grd.VerifyVersion(kInsDelMask)) return false;
-        continue;
-      }
-      const auto child_ver = child_grd.GetVersion();
-      stack.emplace_back(child, offset + 1, std::move(child_grd), child_ver);
-      if (DeletePayload(stack, bin_key, hdr_ref, old, kInHeader)) return true;
-      stack.pop_back();  // retry from the node with the record
     }
   }
 
@@ -1671,6 +1690,67 @@ class Art
         stack.erase(it, stack.end());
         return;
       }
+    }
+  }
+
+  /**
+   * @brief Search the payload of a given key.
+   *
+   * If the payload exists, the last node in a given stack contains it (i.e.,
+   * the child node is pushed if the payload is in its header), and the guard
+   * of the node can be used to lock it.
+   *
+   * @param stack A stack of traversed nodes.
+   * @param key A binary key.
+   * @param key_len The length of the key.
+   * @return A pair of a reference to the payload (empty if the key does not
+   * exist) and a flag for indicating the payload is in a header.
+   */
+  auto
+  SearchPayload(  //
+      Stack& stack,
+      const uint8_t* key,
+      const size_t key_len) const  //
+      -> std::pair<RecordRef, bool>
+  {
+    while (true) {
+      const auto offset = SearchTargetNode(stack, key, key_len);
+      if (!std::get<0>(stack.back())) {
+        stack.pop_back();  // remove a dummy element (i.e., the key does not exist)
+      }
+      auto* node = std::get<0>(stack.back());
+      auto& grd = std::get<2>(stack.back());
+
+      Record record{};
+      RecordRef rec_ref{};
+      if (offset + 1 >= key_len && offset >= node->GetLevel()) {
+        // the prefix matched, so search a payload in the current node
+        assert(offset < key_len);
+        rec_ref = node->SearchRecord(key[offset]);
+        if (rec_ref) {
+          record = rec_ref.Load();
+        }
+      }
+
+      if (record.HasPayload()) return {rec_ref, !kInHeader};
+      if (!record.HasChild()) {  // the key does not exist
+        if (grd.VerifyVersion(kInsDelMask)) return {};
+        continue;
+      }
+
+      // the child node may have a payload in its header
+      auto* child = record.GetChild();
+      auto child_grd = child->GetGuard();
+      if (!grd.VerifyVersion(kInsDelMask)) continue;
+
+      auto hdr_ref = child->GetPayloadRef();
+      if (!hdr_ref.Load().HasPayload()) {
+        if (child_grd.VerifyVersion(kInsDelMask)) return {};
+        continue;
+      }
+      const auto child_ver = child_grd.GetVersion();
+      stack.emplace_back(child, offset + 1, std::move(child_grd), child_ver);
+      return {hdr_ref, kInHeader};
     }
   }
 

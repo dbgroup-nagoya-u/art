@@ -41,8 +41,10 @@
 
 // our libraries
 #include <dbgroup/lock/omcs_lock.hpp>
+#include <dbgroup/memory/epoch_based_gc.hpp>
 
 // local sources
+#include "dbgroup/index/art/component/common.hpp"
 #include "dbgroup/index/art/component/node_4.hpp"
 #include "dbgroup/index/art/utility.hpp"
 
@@ -122,6 +124,80 @@ constexpr uint64_t kMSBValue = 1UL << 63UL;
 
 /// @brief A payload whose bits are all set.
 constexpr uint64_t kAllOnesValue = ~0UL;
+
+/*############################################################################*
+ * Global type aliases
+ *############################################################################*/
+
+/// @brief A garbage collector for nodes.
+using NodeGC = ::dbgroup::memory::EpochBasedGC<component::NodePage>;
+
+/// @brief A garbage collector for nodes and `uint64_t` payloads in blocks.
+using BlockGC = ::dbgroup::memory::EpochBasedGC<component::NodePage, component::Block<uint64_t>>;
+
+/// @brief An ART with `uint64_t` payloads and `uint32_t` deltas.
+using FixDeltaArt = Art<uint64_t, uint64_t, BlockGC, ::dbgroup::lock::OMCSLock, uint32_t>;
+
+/// @brief A wrapper of `FixDeltaArt` for fixed-length keys and payloads.
+using FixDeltaIndex = ArtFixLen<uint64_t, uint64_t, BlockGC, ::dbgroup::lock::OMCSLock, uint32_t>;
+
+/// @brief An ART with variable-length payloads and `uint32_t` deltas.
+using VarDeltaIndex = Art<char*, std::byte*, NodeGC, ::dbgroup::lock::OMCSLock, uint32_t>;
+
+/*############################################################################*
+ * Global utilities
+ *############################################################################*/
+
+/**
+ * @brief Add a delta to a current payload.
+ *
+ * @param old_pay A current payload.
+ * @param delta A delta to be added.
+ * @param out_pay A buffer for a merged payload.
+ * @return The length of the merged payload.
+ */
+auto
+AddDeltaMerger(  //
+    const uint64_t* old_pay,
+    size_t /*old_len*/,
+    const uint32_t* delta,
+    size_t /*delta_len*/,
+    uint64_t* out_pay)  //
+    -> size_t
+{
+  *out_pay = *old_pay + *delta;
+  return sizeof(uint64_t);
+}
+
+/**
+ * @brief Append a delta to a current variable-length payload.
+ *
+ * @tparam T A class of deltas.
+ * @param old_pay A current payload.
+ * @param old_len The length of the current payload.
+ * @param delta A delta to be appended.
+ * @param delta_len The length of the delta.
+ * @param out_pay A buffer for a merged payload.
+ * @return The length of the merged payload.
+ */
+template <class T>
+auto
+AppendDeltaMerger(  //
+    const std::byte* old_pay,
+    const size_t old_len,
+    const T* delta,
+    const size_t delta_len,
+    std::byte* out_pay)  //
+    -> size_t
+{
+  std::memcpy(out_pay, old_pay, old_len);
+  std::memcpy(out_pay + old_len, delta, delta_len);
+  return old_len + delta_len;
+}
+
+/*############################################################################*
+ * Global classes
+ *############################################################################*/
 
 /**
  * @brief A payload class that cannot be inlined.
@@ -231,6 +307,24 @@ class ArtFixture : public testing::Test
       -> std::optional<Payload>
   {
     return index.Read(key.data(), key.size());
+  }
+
+  /**
+   * @brief Update a given key with a payload created from a given value.
+   *
+   * @param index A target index.
+   * @param key A variable-length key.
+   * @param val A seed value of a payload.
+   * @return The previous payload if the key exists.
+   */
+  static auto
+  Update(  //
+      VarIndex& index,
+      std::string key,
+      const uint64_t val)  //
+      -> std::optional<Payload>
+  {
+    return index.Update(key.data(), MakePayload(val), key.size());
   }
 
   /**
@@ -421,6 +515,97 @@ class ArtFixture : public testing::Test
     EXPECT_EQ(inserted.load() - deleted.load(), remaining);
     EXPECT_GT(remaining, 0);  // the last insertions must leave some keys
   }
+
+  /**
+   * @brief Update keys from multiple threads while other threads read them,
+   * and verify the results.
+   *
+   * The first half of keys (i.e., `id < key_num`) are inserted beforehand, and
+   * writers update them with one of two payloads (i.e., `MakePayload(id)` or
+   * `MakePayload(id + 2 * key_num)`). To modify the structure concurrently, the
+   * writers also insert and delete the other half of keys. Readers read only
+   * the first half, and so they must always find one of the two payloads.
+   *
+   * @tparam InsertFunc A class of functions for inserting the i-th key.
+   * @tparam UpdateFunc A class of functions for updating the i-th key.
+   * @tparam DeleteFunc A class of functions for deleting the i-th key.
+   * @tparam ReadFunc A class of functions for reading the i-th key.
+   * @param key_num The number of keys to be updated.
+   * @param insert A function for inserting the i-th key with its payload.
+   * @param update A function for updating the i-th key with a given value.
+   * @param del A function for deleting the i-th key.
+   * @param read A function for reading the i-th key.
+   */
+  template <class InsertFunc, class UpdateFunc, class DeleteFunc, class ReadFunc>
+  static void
+  VerifyConcurrentUpdates(  //
+      const size_t key_num,
+      const InsertFunc& insert,
+      const UpdateFunc& update,
+      const DeleteFunc& del,
+      const ReadFunc& read)
+  {
+    for (size_t id = 0; id < key_num; ++id) {
+      ASSERT_FALSE(insert(id));
+    }
+
+    std::atomic_size_t mismatched{0};
+    std::atomic_bool done{false};
+    auto is_valid = [&](const size_t id, const std::optional<Payload>& val) {
+      return val && (*val == MakePayload(id) || *val == MakePayload(id + 2 * key_num));
+    };
+
+    auto writer = [&](const size_t seed) {
+      std::mt19937_64 rand{seed};
+      std::vector<size_t> ids(key_num);
+      std::iota(ids.begin(), ids.end(), 0);
+      for (size_t round = 0; round < 3; ++round) {
+        std::shuffle(ids.begin(), ids.end(), rand);
+        for (const auto id : ids) {
+          const auto val = ((seed + round) % 2 == 0) ? id : id + 2 * key_num;
+          if (!is_valid(id, update(id, val))) {
+            mismatched.fetch_add(1, std::memory_order_relaxed);
+          }
+          if (round % 2 == 0) {
+            insert(id + key_num);
+          } else {
+            del(id + key_num);
+          }
+        }
+      }
+    };
+    auto reader = [&](const size_t seed) {
+      std::mt19937_64 rand{seed};
+      std::uniform_int_distribution<size_t> dist{0, key_num - 1};
+      while (!done.load(std::memory_order_acquire)) {
+        const auto id = dist(rand);
+        if (!is_valid(id, read(id))) {
+          mismatched.fetch_add(1, std::memory_order_relaxed);
+        }
+      }
+    };
+
+    std::vector<std::thread> readers{};
+    for (size_t i = 0; i < kReaderNum; ++i) {
+      readers.emplace_back(reader, i);
+    }
+    std::vector<std::thread> writers{};
+    for (size_t i = 0; i < kWriterNum; ++i) {
+      writers.emplace_back(writer, kReaderNum + i);
+    }
+    for (auto& t : writers) {
+      t.join();
+    }
+    done.store(true, std::memory_order_release);
+    for (auto& t : readers) {
+      t.join();
+    }
+
+    EXPECT_EQ(mismatched.load(), 0);
+    for (size_t id = 0; id < key_num; ++id) {
+      EXPECT_TRUE(is_valid(id, read(id)));
+    }
+  }
 };
 
 /*############################################################################*
@@ -567,6 +752,29 @@ TYPED_TEST(ArtFixture, InsertAfterDeletingAllPrefixKeysSucceeds)
   EXPECT_EQ(TestFixture::Read(index, key), TestFixture::MakePayload(0));
 }
 
+TYPED_TEST(ArtFixture, InsertUpdateDeleteHandlePrefixKeys)
+{
+  typename TestFixture::VarIndex index{};
+  auto short_key = TestFixture::MakeKey(10);
+  auto long_key = TestFixture::MakeKey(20);
+  EXPECT_FALSE(TestFixture::Insert(index, long_key, 0));
+
+  // a shorter key is not inserted yet
+  EXPECT_FALSE(TestFixture::Update(index, short_key, 2));
+  EXPECT_FALSE(TestFixture::Insert(index, short_key, 1));
+
+  // update and delete the shorter key in the header of a node
+  EXPECT_EQ(TestFixture::Update(index, short_key, 2), TestFixture::MakePayload(1));
+  EXPECT_EQ(TestFixture::Read(index, short_key), TestFixture::MakePayload(2));
+  EXPECT_EQ(TestFixture::Delete(index, short_key), TestFixture::MakePayload(2));
+  EXPECT_FALSE(TestFixture::Update(index, short_key, 3));
+
+  // the longer key is not modified
+  EXPECT_EQ(TestFixture::Read(index, long_key), TestFixture::MakePayload(0));
+  EXPECT_EQ(TestFixture::Update(index, long_key, 3), TestFixture::MakePayload(0));
+  EXPECT_EQ(TestFixture::Read(index, long_key), TestFixture::MakePayload(3));
+}
+
 /*############################################################################*
  * Test definitions: node types
  *############################################################################*/
@@ -617,6 +825,30 @@ TYPED_TEST(ArtFixture, DeletedKeysCanBeInsertedAgainInEachNodeType)
 
     for (uint64_t key = 0; key < cap; ++key) {
       EXPECT_EQ(index.Read(key), TestFixture::MakePayload(key + 1)) << "cap: " << cap;
+    }
+  }
+}
+
+TYPED_TEST(ArtFixture, ExistingKeysCanBeUpdatedInEachNodeType)
+{
+  for (const auto cap : kNodeCapacities) {
+    typename TestFixture::FixIndex index{};
+    for (uint64_t key = 0; key < cap; ++key) {
+      EXPECT_FALSE(index.Insert(key, TestFixture::MakePayload(key))) << "cap: " << cap;
+    }
+
+    for (uint64_t key = 0; key < cap; ++key) {
+      EXPECT_EQ(index.Update(key, TestFixture::MakePayload(key + 1)), TestFixture::MakePayload(key))
+          << "cap: " << cap;
+    }
+    EXPECT_FALSE(index.Update(cap, TestFixture::MakePayload(cap))) << "cap: " << cap;
+    EXPECT_FALSE(index.Read(cap)) << "cap: " << cap;
+
+    // deleted keys cannot be updated
+    for (uint64_t key = 0; key < cap; ++key) {
+      EXPECT_EQ(index.Read(key), TestFixture::MakePayload(key + 1)) << "cap: " << cap;
+      EXPECT_TRUE(index.Delete(key)) << "cap: " << cap;
+      EXPECT_FALSE(index.Update(key, TestFixture::MakePayload(key))) << "cap: " << cap;
     }
   }
 }
@@ -988,6 +1220,74 @@ TYPED_TEST(ArtFixture, ConcurrentInsertsAndDeletesOfPrefixKeysAreConsistent)
       [&](const size_t id) { return TestFixture::Read(index, keys[id]); });
 }
 
+TYPED_TEST(ArtFixture, ConcurrentUpdatesOfRandomKeysAreConsistent)
+{
+  // random keys update records while other keys modify the structure
+  typename TestFixture::FixIndex index{};
+  std::vector<uint64_t> keys(2 * kConcurrentKeyNum);
+  std::generate(keys.begin(), keys.end(), std::mt19937_64{0});
+
+  TestFixture::VerifyConcurrentUpdates(
+      kConcurrentKeyNum,
+      [&](const size_t id) {
+        return index.Insert(keys[id], TestFixture::MakePayload(id), sizeof(uint64_t));
+      },
+      [&](const size_t id, const uint64_t val) {
+        return index.Update(keys[id], TestFixture::MakePayload(val), sizeof(uint64_t));
+      },
+      [&](const size_t id) { return index.Delete(keys[id], sizeof(uint64_t)); },
+      [&](const size_t id) { return index.Read(keys[id], sizeof(uint64_t)); });
+}
+
+TYPED_TEST(ArtFixture, ConcurrentUpdatesOfPrefixKeysAreConsistent)
+{
+  // decimal keys update payloads in headers while longer keys are modified
+  typename TestFixture::VarIndex index{};
+  std::vector<std::string> keys{};
+  keys.reserve(2 * kConcurrentKeyNum);
+  for (size_t id = 0; id < 2 * kConcurrentKeyNum; ++id) {
+    keys.emplace_back(std::to_string(id));
+  }
+
+  TestFixture::VerifyConcurrentUpdates(
+      kConcurrentKeyNum, [&](const size_t id) { return TestFixture::Insert(index, keys[id], id); },
+      [&](const size_t id, const uint64_t val) {
+        return TestFixture::Update(index, keys[id], val);
+      },
+      [&](const size_t id) { return TestFixture::Delete(index, keys[id]); },
+      [&](const size_t id) { return TestFixture::Read(index, keys[id]); });
+}
+
+TEST(ArtConcurrencyTest, ConcurrentDeltaUpdatesAreAtomic)
+{
+  // each update reads and modifies a payload in a block under the lock
+  constexpr size_t kKeyNum = 16;
+  constexpr uint64_t kUpdateNum = 10000;
+  FixDeltaIndex index{};
+  for (uint64_t key = 0; key < kKeyNum; ++key) {
+    ASSERT_FALSE(index.Insert(key, 0UL));
+  }
+
+  std::vector<std::thread> writers{};
+  for (size_t i = 0; i < kWriterNum; ++i) {
+    writers.emplace_back([&]() {
+      for (uint64_t j = 0; j < kUpdateNum; ++j) {
+        EXPECT_TRUE(
+            index.template Update<uint32_t>(j % kKeyNum, 1U, sizeof(uint64_t), &AddDeltaMerger));
+      }
+    });
+  }
+  for (auto& t : writers) {
+    t.join();
+  }
+
+  uint64_t sum = 0;
+  for (uint64_t key = 0; key < kKeyNum; ++key) {
+    sum += index.Read(key).value_or(0);
+  }
+  EXPECT_EQ(sum, kWriterNum * kUpdateNum);
+}
+
 /*############################################################################*
  * Test definitions: key lengths
  *############################################################################*/
@@ -1051,8 +1351,15 @@ TEST(ArtPayloadTest, PayloadsWithMSBAreNotMistakenForChildren)
   }
   EXPECT_FALSE(index.Read(payloads.size()));
 
+  // rotate the payloads by updates
+  const auto rotated = [&](const uint64_t key) { return payloads[(key + 1) % payloads.size()]; };
   for (uint64_t key = 0; key < payloads.size(); ++key) {
-    EXPECT_EQ(index.Delete(key), payloads[key]);
+    EXPECT_EQ(index.Update(key, rotated(key)), payloads[key]);
+  }
+
+  for (uint64_t key = 0; key < payloads.size(); ++key) {
+    EXPECT_EQ(index.Read(key), rotated(key));
+    EXPECT_EQ(index.Delete(key), rotated(key));
     EXPECT_FALSE(index.Read(key));
   }
 }
@@ -1234,6 +1541,36 @@ TEST_F(VarPayloadFixture, DeleteReturnsPayloadsWithCorrectLengths)
   }
 }
 
+TEST_F(VarPayloadFixture, UpdatesChangingPayloadLengthsSucceed)
+{
+  const std::string key = "key";
+  EXPECT_TRUE(Insert(key, MakePayload(0, 0)));
+  size_t prev_len = 0;
+  for (const size_t len : std::vector<size_t>{1, kMaxVarPaySize, 0, 16, 3}) {
+    auto key_copy = key;
+    auto payload = MakePayload(len, len);
+    PayloadBuf old{};
+    EXPECT_TRUE(index_.Update(key_copy.data(), key.size(), payload.data(), payload.size(), &old));
+    EXPECT_EQ(old.len, prev_len) << "length: " << len;
+    EXPECT_EQ(Read(key), payload) << "length: " << len;
+    prev_len = len;
+  }
+}
+
+TEST_F(VarPayloadFixture, MergersCanChangePayloadLengths)
+{
+  std::string key = "key";
+  auto base = MakePayload(3, 0);
+  auto delta = MakePayload(5, 3);
+  EXPECT_TRUE(Insert(key, base));
+
+  PayloadBuf old{};
+  EXPECT_TRUE(index_.Update(key.data(), key.size(), delta.data(), delta.size(), &old,
+                            &AppendDeltaMerger<std::byte>));
+  EXPECT_EQ(std::vector<std::byte>(&(old.data[0]), &(old.data[0]) + old.len), base);
+  EXPECT_EQ(Read(key), MakePayload(8, 0));
+}
+
 TEST_F(VarPayloadFixture, InvalidPayloadLengthsThrowExceptions)
 {
   std::string key = "key";
@@ -1246,6 +1583,58 @@ TEST_F(VarPayloadFixture, InvalidPayloadLengthsThrowExceptions)
   const uint64_t fix_payload = 0;
   EXPECT_THROW(std::ignore = fix_index.Insert(0UL, sizeof(uint64_t), fix_payload, sizeof(uint32_t)),
                std::invalid_argument);
+}
+
+/*############################################################################*
+ * Test definitions: delta updates
+ *############################################################################*/
+
+TEST(ArtDeltaTest, DeltasAreMergedIntoFixedLengthPayloads)
+{
+  constexpr uint64_t kKey = 1;
+  constexpr uint64_t kInitVal = 10;
+  constexpr uint32_t kDelta = 5;
+  FixDeltaIndex index{};
+  EXPECT_FALSE(index.Insert(kKey, kInitVal));
+
+  EXPECT_EQ(index.template Update<uint32_t>(kKey, kDelta, sizeof(uint64_t), &AddDeltaMerger),
+            kInitVal);
+  EXPECT_EQ(index.Read(kKey), kInitVal + kDelta);
+
+  // a delta cannot create a new record
+  EXPECT_FALSE(
+      index.template Update<uint32_t>(kKey + 1, kDelta, sizeof(uint64_t), &AddDeltaMerger));
+  EXPECT_FALSE(index.Read(kKey + 1));
+}
+
+TEST(ArtDeltaTest, DeltasMustHaveTheLengthOfDeltaType)
+{
+  FixDeltaArt index{};
+  constexpr uint64_t kKey = 1;
+  constexpr uint64_t kInitVal = 10;
+  constexpr uint32_t kDelta = 5;
+  EXPECT_TRUE(index.Insert(kKey, sizeof(uint64_t), kInitVal, sizeof(uint64_t)));
+  EXPECT_THROW(std::ignore = index.template Update<uint32_t>(
+                   kKey, sizeof(uint64_t), kDelta, sizeof(uint64_t), nullptr, &AddDeltaMerger),
+               std::invalid_argument);
+}
+
+TEST(ArtDeltaTest, DeltasAreMergedIntoVariableLengthPayloads)
+{
+  VarDeltaIndex index{};
+  std::string key = "key";
+  const std::vector<std::byte> base = {std::byte{1}, std::byte{2}};
+  constexpr uint32_t kDelta = 0x03040506;
+  EXPECT_TRUE(
+      index.Insert(key.data(), key.size(), const_cast<std::byte*>(base.data()), base.size()));
+  EXPECT_TRUE(index.template Update<uint32_t>(key.data(), key.size(), kDelta, sizeof(uint32_t),
+                                              nullptr, &AppendDeltaMerger<uint32_t>));
+
+  typename VarDeltaIndex::PayloadBuf buf{};
+  ASSERT_TRUE(index.Read(key.data(), key.size(), &buf));
+  ASSERT_EQ(buf.len, base.size() + sizeof(uint32_t));
+  EXPECT_EQ(std::memcmp(&(buf.data[0]), base.data(), base.size()), 0);
+  EXPECT_EQ(std::memcmp(&(buf.data[base.size()]), &kDelta, sizeof(uint32_t)), 0);
 }
 
 }  // namespace art::test
