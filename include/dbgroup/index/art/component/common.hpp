@@ -22,6 +22,7 @@
 #include <cstdint>
 
 // our libraries
+#include <dbgroup/constants.hpp>
 #include <dbgroup/index/utility.hpp>
 
 // local sources
@@ -64,6 +65,54 @@ constexpr size_t kLevelBitNum = 14;
 
 /// @brief The maximum length of compressed prefixes embedded in node headers.
 constexpr size_t kMaxPrefixLen = 7;
+
+/*############################################################################*
+ * Types for GC
+ *############################################################################*/
+
+/**
+ * @brief A dummy class for releasing nodes.
+ *
+ * ARTs have four kinds of nodes with different sizes, so nodes are released
+ * without reuse. This class only conveys the alignment of nodes to release
+ * them correctly.
+ */
+struct alignas(kCacheLineSize) NodePage {
+  /// @brief Use the void type to avoid calling a destructor.
+  using T = void;
+
+  /// @brief Do not reuse nodes after GC (release immediately).
+  static constexpr bool kReusePages = false;
+
+  /// @brief The size of reused pages to be filled with zeros (zero for no
+  /// filling).
+  static constexpr size_t kZeroFillSize = 0;
+};
+
+/**
+ * @brief A dummy class for maintaining a fixed-length payload space.
+ *
+ * Variable-length payloads are released without reuse (i.e., they are passed
+ * to `::dbgroup::memory::DefaultTarget`), and only fixed-length payloads that
+ * cannot be inlined are reused via this class.
+ *
+ * @tparam Payload A target payload class.
+ */
+template <class Payload>
+struct alignas(alignof(Payload)) Block {
+  /// @brief Use the void type to avoid calling a destructor.
+  using T = void;
+
+  /// @brief Reuse blocks after GC.
+  static constexpr bool kReusePages = true;
+
+  /// @brief The size of reused pages to be filled with zeros (zero for no
+  /// filling).
+  static constexpr size_t kZeroFillSize = 0;
+
+  /// @brief A dummy data buffer.
+  std::byte buffer[sizeof(Payload)];
+};
 
 /*############################################################################*
  * Internal utility classes

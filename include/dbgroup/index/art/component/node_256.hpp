@@ -23,6 +23,9 @@
 #include <cstdint>
 #include <utility>
 
+// our libraries
+#include <dbgroup/constants.hpp>
+
 // local sources
 #include "dbgroup/index/art/component/common.hpp"
 #include "dbgroup/index/art/component/node_header.hpp"
@@ -41,7 +44,7 @@ class Node48;
  * @tparam Lock A class for locking each node.
  */
 template <class Payload, class Lock>
-class Node256 : public NodeHeader<Payload, Lock>
+class alignas(kCacheLineSize) Node256 : public NodeHeader<Payload, Lock>
 {
   /*##########################################################################*
    * Type aliases

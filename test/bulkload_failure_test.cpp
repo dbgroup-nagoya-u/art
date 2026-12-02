@@ -36,7 +36,7 @@
 
 // local sources
 #include "dbgroup/index/art/art.hpp"
-#include "dbgroup/index/art/utility.hpp"
+#include "dbgroup/index/art/component/common.hpp"
 
 /*############################################################################*
  * Allocation functions with failure injection
@@ -183,7 +183,7 @@ TEST(BulkloadFailureTest, FailedBulkloadKeepsIndexEmptyAndReleasesMemory)
 
   // share a garbage collector so that its threads are not created for each
   // index (i.e., they do not allocate memory during failure injection)
-  using GC = ::dbgroup::memory::EpochBasedGC<Block<Payload>>;
+  using GC = ::dbgroup::memory::EpochBasedGC<component::NodePage, component::Block<Payload>>;
   auto gc = std::make_shared<GC>();
 
   auto verify = [&](ArtFixLen<char*, Payload>& index) {

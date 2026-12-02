@@ -62,7 +62,9 @@ namespace dbgroup::index::art
  *
  * @tparam Key A class of stored keys.
  * @tparam Payload A class of stored payloads.
- * @tparam GC A garbage collector for releasing nodes and payloads.
+ * @tparam GC A garbage collector for releasing nodes and payloads (it must
+ * have `component::NodePage` and, for fixed-length payloads that are not
+ * inlined, `component::Block<Payload>`).
  * @tparam Lock A class for locking each node.
  * @tparam Delta A class for representing delta updates.
  * @note By default, only `std::byte *` keys and payloads are treated as
@@ -78,9 +80,10 @@ namespace dbgroup::index::art
  */
 template <class Key,
           class Payload,
-          class GC = std::conditional_t<IsInlinable<Payload>() || IsVarLenData<Payload>(),
-                                        ::dbgroup::memory::EpochBasedGC<>,
-                                        ::dbgroup::memory::EpochBasedGC<Block<Payload>>>,
+          class GC = std::conditional_t<
+              IsInlinable<Payload>() || IsVarLenData<Payload>(),
+              ::dbgroup::memory::EpochBasedGC<component::NodePage>,
+              ::dbgroup::memory::EpochBasedGC<component::NodePage, component::Block<Payload>>>,
           ::dbgroup::lock::OptimisticallyLockable Lock = ::dbgroup::lock::OMCSLock,
           class Delta = Payload>
 class Art
@@ -329,7 +332,8 @@ class Art
     auto&& keys = CopyBinaryKeys(entries);
     auto* root = BuildRecords(entries, keys, 0, entries.size(), 0, 0, thread_num);
     try {
-      gc_->AddGarbage(root_);  // GC may allocate a new list for garbage
+      gc_->template AddGarbage<component::NodePage>(
+          root_);  // GC may allocate a new list for garbage
     } catch (...) {
       DeleteTree(root);
       throw;
@@ -1594,7 +1598,7 @@ class Art
       parent->UpdateChild(key[parent_offset + parent->GetPrefixLength()], new_node);
     }
 
-    gc_->AddGarbage(node);
+    gc_->template AddGarbage<component::NodePage>(node);
     return new_node;
   }
 
@@ -1636,7 +1640,7 @@ class Art
       }
     }
 
-    gc_->AddGarbage(node);
+    gc_->template AddGarbage<component::NodePage>(node);
   }
 
   /**
@@ -2145,7 +2149,12 @@ class Art
       "The maximum key length must be less than the capacity of node levels.");
 
   static_assert(  //
-      IsInlinable<Payload>() || IsVarLenData<Payload>() || GC::template HasTarget<Block<Payload>>(),
+      GC::template HasTarget<component::NodePage>(),
+      "A garbage collector must have `NodePage` for nodes.");
+
+  static_assert(  //
+      IsInlinable<Payload>() || IsVarLenData<Payload>()
+          || GC::template HasTarget<component::Block<Payload>>(),
       "A garbage collector must have `Block<Payload>` for fixed-length payloads.");
 
   /*##########################################################################*
@@ -2164,7 +2173,9 @@ class Art
  *
  * @tparam Key A class of stored keys.
  * @tparam Payload A class of stored payloads.
- * @tparam GC A garbage collector for releasing nodes and payloads.
+ * @tparam GC A garbage collector for releasing nodes and payloads (it must
+ * have `component::NodePage` and, for fixed-length payloads that are not
+ * inlined, `component::Block<Payload>`).
  * @tparam Lock A class for locking each node.
  * @tparam Delta A class for representing delta updates.
  * @note This class is defined by inheritance instead of an alias template so
@@ -2172,9 +2183,10 @@ class Art
  */
 template <class Key,
           class Payload,
-          class GC = std::conditional_t<IsInlinable<Payload>() || IsVarLenData<Payload>(),
-                                        ::dbgroup::memory::EpochBasedGC<>,
-                                        ::dbgroup::memory::EpochBasedGC<Block<Payload>>>,
+          class GC = std::conditional_t<
+              IsInlinable<Payload>() || IsVarLenData<Payload>(),
+              ::dbgroup::memory::EpochBasedGC<component::NodePage>,
+              ::dbgroup::memory::EpochBasedGC<component::NodePage, component::Block<Payload>>>,
           ::dbgroup::lock::OptimisticallyLockable Lock = ::dbgroup::lock::OMCSLock,
           class Delta = Payload>
 class ArtFixLen : public FixLenWrapper<Art<Key, Payload, GC, Lock, Delta>>

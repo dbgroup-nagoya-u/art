@@ -26,6 +26,9 @@
 #include <iterator>
 #include <utility>
 
+// our libraries
+#include <dbgroup/constants.hpp>
+
 // local sources
 #include "dbgroup/index/art/component/common.hpp"
 #include "dbgroup/index/art/component/node_header.hpp"
@@ -44,7 +47,7 @@ class Node16;
  * @tparam Lock A class for locking each node.
  */
 template <class Payload, class Lock>
-class Node4 : public NodeHeader<Payload, Lock>
+class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload, Lock>
 {
   /*##########################################################################*
    * Type aliases
