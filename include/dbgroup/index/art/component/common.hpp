@@ -45,20 +45,13 @@ enum NodeType : uint32_t {
   kNode256,
 };
 
-/**
- * @brief The maximum capacities of each node type.
- *
- */
-enum BorderConstants : size_t {
-  k4 = 4,
-  k16 = 16,
-  k48 = 48,
-  k256 = 256,
-};
-
 /*############################################################################*
  * Internal constants
  *############################################################################*/
+
+/// @brief The capacity of Node48 (the others use `k4`, `k16`, and `k256` in
+/// dbgroup/constants.hpp).
+constexpr size_t k48 = 48;
 
 /// @brief The number of bits for representing node levels.
 constexpr size_t kLevelBitNum = 14;

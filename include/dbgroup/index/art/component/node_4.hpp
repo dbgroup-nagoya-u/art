@@ -165,10 +165,10 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload, Lock>
     // create inner nodes with a compressed-prefix key
     auto* node = top_node;
     while (offset + 1 < key_len) {
-      const auto partial_key = key[offset++];
+      const auto part_key = key[offset++];
       match_len = (offset + kMaxPrefixLen < key_len) ? kMaxPrefixLen : key_len - offset - 1;
       auto* child = new Node4{key, offset, match_len};
-      node->InsertRecord(partial_key, static_cast<Node*>(child));
+      node->InsertRecord(part_key, static_cast<Node*>(child));
       offset += match_len;
       node = child;
     }
@@ -222,19 +222,19 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload, Lock>
   /**
    * @brief Search records by using a given key.
    *
-   * @param partial_key A search key.
+   * @param part_key A search key.
    * @retval A reference to a record if this node includes the given key.
    * @retval A null reference otherwise.
    */
   auto
-  SearchRecord(                   //
-      const uint8_t partial_key)  //
+  SearchRecord(                //
+      const uint8_t part_key)  //
       -> RecordRef
   {
     // perform sequential search
-    const auto rec_count = GetRecordCount();
-    for (size_t i = 0; i < rec_count; ++i) {
-      if (keys_[i] == partial_key) return GetRecordRef(i);
+    const auto rec_num = GetRecordCount();
+    for (size_t i = 0; i < rec_num; ++i) {
+      if (keys_[i] == part_key) return GetRecordRef(i);
     }
     return RecordRef{};
   }
@@ -255,9 +255,9 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload, Lock>
   {
     assert(HasCapacity());
 
-    const auto rec_count = GetRecordCount();
-    keys_[rec_count] = key;
-    GetRecordRef(rec_count).Store(payload);
+    const auto rec_num = GetRecordCount();
+    keys_[rec_num] = key;
+    GetRecordRef(rec_num).Store(payload);
     AddRecordCount();
   }
 
@@ -272,8 +272,8 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload, Lock>
       const uint8_t key,
       Node* child)
   {
-    const auto rec_count = GetRecordCount();
-    for (size_t i = 0; i < rec_count; ++i) {
+    const auto rec_num = GetRecordCount();
+    for (size_t i = 0; i < rec_num; ++i) {
       if (keys_[i] == key) {
         GetRecordRef(i).SetChild(child);
         break;
@@ -287,18 +287,18 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload, Lock>
    * Note that if a target node does not have a search key, the position of an
    * iterator moves to the next record.
    *
-   * @param partial_key A search key.
+   * @param part_key A search key.
    * @param closed A flag for indicating closed-interval.
    * @return An iterator that indicates the position of a search key.
    */
   [[nodiscard]]
   constexpr auto
   GetIterator(  //
-      const uint8_t partial_key,
+      const uint8_t part_key,
       const bool closed) const  //
       -> Iterator
   {
-    return Iterator{this, partial_key, closed};
+    return Iterator{this, part_key, closed};
   }
 
   /**
@@ -381,12 +381,12 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload, Lock>
      * @brief Create a new iterator.
      *
      * @param node A node to be scanned.
-     * @param partial_key A search key for indicating a begin position.
+     * @param part_key A search key for indicating a begin position.
      * @param closed A flag for indicating a closed-interval.
      */
     constexpr Iterator(  //
         const Node4* node,
-        const uint8_t partial_key,
+        const uint8_t part_key,
         const bool closed)
         : node_{node}
         , end_pos_{static_cast<int64_t>(node_->GetRecordCount())}
@@ -395,8 +395,7 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload, Lock>
       while (pos_ < end_pos_) {
         // forward until the next non-empty key
         if (const auto [key, idx] = indexes_[pos_];
-            !node_->GetRecord(idx).IsEmpty()
-            && (key > partial_key || (closed && key >= partial_key))) {
+            !node_->GetRecord(idx).IsEmpty() && (key > part_key || (closed && key >= part_key))) {
           break;
         }
         ++pos_;

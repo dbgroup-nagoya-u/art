@@ -222,9 +222,9 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
   {
     assert(HasCapacity());
 
-    const auto rec_count = GetRecordCount();
-    keys_[rec_count] = key;
-    GetRecordRef(rec_count).Store(payload);
+    const auto rec_num = GetRecordCount();
+    keys_[rec_num] = key;
+    GetRecordRef(rec_num).Store(payload);
     AddRecordCount();
   }
 
@@ -249,18 +249,18 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
    * Note that if a target node does not have a search key, the position of an
    * iterator moves to the next record.
    *
-   * @param partial_key A search key.
+   * @param part_key A search key.
    * @param closed A flag for indicating closed-interval.
    * @return An iterator that indicates the position of a search key.
    */
   [[nodiscard]]
   constexpr auto
   GetIterator(  //
-      const uint8_t partial_key,
+      const uint8_t part_key,
       const bool closed) const  //
       -> Iterator
   {
-    return Iterator{this, partial_key, closed};
+    return Iterator{this, part_key, closed};
   }
 
   /**
@@ -343,12 +343,12 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
      * @brief Create a new iterator.
      *
      * @param node A node to be scanned.
-     * @param partial_key A search key for indicating a begin position.
+     * @param part_key A search key for indicating a begin position.
      * @param closed A flag for indicating a closed-interval.
      */
     constexpr Iterator(  //
         const Node16* node,
-        const uint8_t partial_key,
+        const uint8_t part_key,
         const bool closed)
         : node_{node}
         , end_pos_{static_cast<int64_t>(node_->GetRecordCount())}
@@ -357,8 +357,7 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
       while (pos_ < end_pos_) {
         // forward until the next non-empty key
         if (const auto [key, idx] = indexes_[pos_];
-            !node_->GetRecord(idx).IsEmpty()
-            && (key > partial_key || (closed && key >= partial_key))) {
+            !node_->GetRecord(idx).IsEmpty() && (key > part_key || (closed && key >= part_key))) {
           break;
         }
         ++pos_;
@@ -502,31 +501,31 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
    *##########################################################################*/
 
   /**
-   * @param partial_key A search key.
+   * @param part_key A search key.
    * @retval The corresponding position of a search key if this node has it.
    * @retval A negative value otherwise.
    */
   [[nodiscard]]
   auto
-  SearchPosition(                 //
-      const uint8_t partial_key)  //
+  SearchPosition(              //
+      const uint8_t part_key)  //
       -> int64_t
   {
-    const auto rec_count = GetRecordCount();
+    const auto rec_num = GetRecordCount();
 
 #ifdef ART_USE_SSE2
     // use SIMD
     __m128i node_key{};
     std::memcpy(&node_key, keys_, sizeof(__m128i));
-    const auto search_key = _mm_set1_epi8(static_cast<char>(partial_key));
+    const auto search_key = _mm_set1_epi8(static_cast<char>(part_key));
     const auto cmp = _mm_cmpeq_epi8(search_key, node_key);
-    const auto mask = (1U << rec_count) - 1U;
+    const auto mask = (1U << rec_num) - 1U;
     const auto bit_field = static_cast<uint32_t>(_mm_movemask_epi8(cmp)) & mask;
     if (bit_field > 0) return __builtin_ctz(bit_field);
 #else
     // perform linear search
-    for (size_t i = 0; i < rec_count; ++i) {
-      if (keys_[i] == partial_key) return i;
+    for (size_t i = 0; i < rec_num; ++i) {
+      if (keys_[i] == part_key) return i;
     }
 #endif
 

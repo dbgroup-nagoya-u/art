@@ -176,7 +176,7 @@ class NodeHeader
 
   /**
    * @param del_num The number of records to be deleted.
-   * @param del_header A flag for indicating the payload in a header will be
+   * @param del_hdr A flag for indicating the payload in a header will be
    * deleted.
    * @retval true if this node can shrink to a smaller one (after the given
    * deletion).
@@ -188,20 +188,20 @@ class NodeHeader
   constexpr auto
   CanShrink(  //
       const size_t del_num = 0,
-      const bool del_header = false) const  //
+      const bool del_hdr = false) const  //
       -> bool
   {
-    const auto actual_rec_count = GetLiveRecordCount() - del_num;
+    const auto rec_num = GetLiveRecordCount() - del_num;
     switch (GetNodeType()) {
       case kNode4:
-        return actual_rec_count == 0 && (del_header || !payload_.HasPayload());
+        return rec_num == 0 && (del_hdr || !payload_.HasPayload());
       case kNode16:
-        return actual_rec_count <= k4;
+        return rec_num <= k4;
       case kNode48:
-        return actual_rec_count <= k16;
+        return rec_num <= k16;
       case kNode256:
       default:
-        return actual_rec_count <= k48;
+        return rec_num <= k48;
     }
   }
 
@@ -405,8 +405,8 @@ class NodeHeader
     if (prefix_.length == 0) return 0;
 
     const auto offset = level_ - prefix_.length;
-    const auto suffix_len = key_len - offset;
-    const auto comp_len = (prefix_.length < suffix_len) ? prefix_.length : suffix_len;
+    const auto sfx_len = key_len - offset;
+    const auto comp_len = (prefix_.length < sfx_len) ? prefix_.length : sfx_len;
     return std::memcmp(prefix_.key, &(key[offset]), comp_len);
   }
 
@@ -453,8 +453,8 @@ class NodeHeader
       size_t offset) const  //
       -> size_t
   {
-    const auto suf_key_len = key_len - offset - 1;
-    const auto check_len = (suf_key_len < prefix_.length) ? suf_key_len : prefix_.length;
+    const auto sfx_key_len = key_len - offset - 1;
+    const auto check_len = (sfx_key_len < prefix_.length) ? sfx_key_len : prefix_.length;
 
     size_t match_len = 0;
     while (match_len < check_len && key[offset] == prefix_.key[match_len]) {
@@ -502,12 +502,12 @@ class NodeHeader
   /**
    * @brief Search records by using a given key.
    *
-   * @param partial_key A search key.
+   * @param part_key A search key.
    * @retval A reference to a record if this node includes the given key.
    * @retval A null reference otherwise.
    */
-  auto SearchRecord(        //
-      uint8_t partial_key)  //
+  auto SearchRecord(     //
+      uint8_t part_key)  //
       -> RecordRef;
 
   /**

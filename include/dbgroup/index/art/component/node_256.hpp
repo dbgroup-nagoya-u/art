@@ -178,16 +178,16 @@ class alignas(kCacheLineSize) Node256 : public NodeHeader<Payload, Lock>
   /**
    * @brief Search records by using a given key.
    *
-   * @param partial_key A search key.
+   * @param part_key A search key.
    * @retval A reference to a record if this node includes the given key.
    * @retval A null reference otherwise.
    */
   auto
-  SearchRecord(                   //
-      const uint8_t partial_key)  //
+  SearchRecord(                //
+      const uint8_t part_key)  //
       -> RecordRef
   {
-    return GetRecord(partial_key).IsEmpty() ? RecordRef{} : GetRecordRef(partial_key);
+    return GetRecord(part_key).IsEmpty() ? RecordRef{} : GetRecordRef(part_key);
   }
 
   /**
@@ -230,18 +230,18 @@ class alignas(kCacheLineSize) Node256 : public NodeHeader<Payload, Lock>
    * Note that if a target node does not have a search key, the position of an
    * iterator moves to the next record.
    *
-   * @param partial_key A search key.
+   * @param part_key A search key.
    * @param closed A flag for indicating closed-interval.
    * @return An iterator that indicates the position of a search key.
    */
   [[nodiscard]]
   constexpr auto
   GetIterator(  //
-      const uint8_t partial_key,
+      const uint8_t part_key,
       const bool closed) const  //
       -> Iterator
   {
-    return Iterator{this, partial_key, closed};
+    return Iterator{this, part_key, closed};
   }
 
   /**
@@ -320,15 +320,15 @@ class alignas(kCacheLineSize) Node256 : public NodeHeader<Payload, Lock>
      * @brief Create a new iterator.
      *
      * @param node A node to be scanned.
-     * @param partial_key A search key for indicating a begin position.
+     * @param part_key A search key for indicating a begin position.
      * @param closed A flag for indicating a closed-interval.
      */
     constexpr Iterator(  //
         const Node256* node,
-        const uint8_t partial_key,
+        const uint8_t part_key,
         const bool closed)
         : node_{node}
-        , pos_{partial_key + (closed ? 0 : 1)}
+        , pos_{part_key + (closed ? 0 : 1)}
     {
       while (pos_ < static_cast<int64_t>(k256) && node_->GetRecord(pos_).IsEmpty()) {
         // forward until the next non-empty key

@@ -185,16 +185,16 @@ class alignas(kCacheLineSize) Node48 : public NodeHeader<Payload, Lock>
   /**
    * @brief Search records by using a given key.
    *
-   * @param partial_key A search key.
+   * @param part_key A search key.
    * @retval A reference to a record if this node includes the given key.
    * @retval A null reference otherwise.
    */
   auto
-  SearchRecord(                   //
-      const uint8_t partial_key)  //
+  SearchRecord(                //
+      const uint8_t part_key)  //
       -> RecordRef
   {
-    const auto idx = indexes_[partial_key];
+    const auto idx = indexes_[part_key];
     return (idx < 0) ? RecordRef{} : GetRecordRef(idx);
   }
 
@@ -214,9 +214,9 @@ class alignas(kCacheLineSize) Node48 : public NodeHeader<Payload, Lock>
   {
     assert(HasCapacity());
 
-    const auto rec_count = GetRecordCount();
-    indexes_[key] = rec_count;
-    GetRecordRef(rec_count).Store(payload);
+    const auto rec_num = GetRecordCount();
+    indexes_[key] = rec_num;
+    GetRecordRef(rec_num).Store(payload);
     AddRecordCount();
   }
 
@@ -241,18 +241,18 @@ class alignas(kCacheLineSize) Node48 : public NodeHeader<Payload, Lock>
    * Note that if a target node does not have a search key, the position of an
    * iterator moves to the next record.
    *
-   * @param partial_key A search key.
+   * @param part_key A search key.
    * @param closed A flag for indicating closed-interval.
    * @return An iterator that indicates the position of a search key.
    */
   [[nodiscard]]
   constexpr auto
   GetIterator(  //
-      const uint8_t partial_key,
+      const uint8_t part_key,
       const bool closed) const  //
       -> Iterator
   {
-    return Iterator{this, partial_key, closed};
+    return Iterator{this, part_key, closed};
   }
 
   /**
@@ -328,15 +328,15 @@ class alignas(kCacheLineSize) Node48 : public NodeHeader<Payload, Lock>
      * @brief Create a new iterator.
      *
      * @param node A node to be scanned.
-     * @param partial_key A search key for indicating a begin position.
+     * @param part_key A search key for indicating a begin position.
      * @param closed A flag for indicating a closed-interval.
      */
     constexpr Iterator(  //
         const Node48* node,
-        const uint8_t partial_key,
+        const uint8_t part_key,
         const bool closed)
         : node_{node}
-        , pos_{partial_key + (closed ? 0 : 1)}
+        , pos_{part_key + (closed ? 0 : 1)}
     {
       SkipEmptyRecords();
     }

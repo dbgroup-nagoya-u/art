@@ -66,10 +66,10 @@ NodeHeader<Payload, Lock>::Visit(  //
 template <class Payload, class Lock>
 auto
 NodeHeader<Payload, Lock>::SearchRecord(  //
-    const uint8_t partial_key)            //
+    const uint8_t part_key)               //
     -> RecordRef
 {
-  return Visit([&](auto* n) { return n->SearchRecord(partial_key); });
+  return Visit([&](auto* n) { return n->SearchRecord(part_key); });
 }
 
 template <class Payload, class Lock>
@@ -177,16 +177,16 @@ class NodeIterator
    * @brief Create a new iterator.
    *
    * @param node A node to be scanned.
-   * @param partial_key A search key for indicating a begin position.
+   * @param part_key A search key for indicating a begin position.
    * @param closed A flag for indicating a closed-interval.
    */
   NodeIterator(  //
       Node* node,
-      const uint8_t partial_key,
+      const uint8_t part_key,
       const bool closed)
       : node_{node}
   {
-    node_->Visit([&](auto* n) { Construct(n, n, partial_key, closed); });
+    node_->Visit([&](auto* n) { Construct(n, n, part_key, closed); });
   }
 
   NodeIterator(  //
