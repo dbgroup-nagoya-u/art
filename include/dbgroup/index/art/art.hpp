@@ -75,11 +75,11 @@ namespace dbgroup::index::art
  * the other payloads are allocated separately.
  * @note Nodes and variable-length payloads are released (not reused) after GC,
  * and only the blocks of fixed-length payloads are reused.
- * @note The read, insert, update, and delete APIs are thread-safe: they use
- * optimistic lock coupling, where readers only verify node versions and writers
- * lock the nodes to be modified. While concurrency control is being introduced,
- * the scan, write, and upsert APIs are disabled, and bulkload must not be
- * called concurrently with other APIs.
+ * @note The read, write, upsert, insert, update, and delete APIs are
+ * thread-safe: they use optimistic lock coupling, where readers only verify
+ * node versions and writers lock the nodes to be modified. While concurrency
+ * control is being introduced, the scan APIs are disabled, and bulkload must
+ * not be called concurrently with other APIs.
  */
 template <class Key,
           class Payload,
@@ -250,6 +250,56 @@ class Art
    *##########################################################################*/
 
   /**
+   * @brief Write (i.e., put) a given key/payload pair.
+   *
+   * @param key A target key.
+   * @param key_len The length of a target key.
+   * @param payload A target payload.
+   * @param pay_len The length of a target payload.
+   * @param merger A function for merging payloads.
+   * @throws std::invalid_argument if the key or payload length is invalid.
+   * @note This function is the alias of `Upsert`.
+   */
+  void
+  Write(  //
+      const Key& key,
+      const size_t key_len,
+      const Payload& payload,
+      const size_t pay_len,
+      Merger<Payload, Payload> merger = nullptr)
+  {
+    Put<kUpsert>(key, key_len, payload, pay_len, nullptr, merger);
+  }
+
+  /**
+   * @brief Upsert (update or insert) a given key/payload pair.
+   *
+   * @param[in] key A target key.
+   * @param[in] key_len The length of a target key.
+   * @param[in] payload A target payload.
+   * @param[in] pay_len The length of a target payload.
+   * @param[out] old A buffer for storing a previous payload (ignored if
+   * nullptr).
+   * @param[in] merger A function for merging payloads (only used if the key
+   * exists).
+   * @retval true if an existing record is updated.
+   * @retval false if a new record is inserted.
+   * @throws std::invalid_argument if the key or payload length is invalid.
+   */
+  auto
+  Upsert(  //
+      const Key& key,
+      const size_t key_len,
+      const Payload& payload,
+      const size_t pay_len,
+      PayloadBuf* const old = nullptr,
+      Merger<Payload, Payload> merger = nullptr)  //
+      -> bool
+  {
+    return Put<kUpsert>(key, key_len, payload, pay_len, old, merger);
+  }
+
+  /**
    * @brief Insert a given key/payload pair.
    *
    * @param[in] key A target key.
@@ -271,71 +321,7 @@ class Art
       PayloadBuf* const old = nullptr)  //
       -> bool
   {
-    VerifyKeyLength(key_len);
-    VerifyPayloadLength(pay_len);
-    const auto gc_grd = gc_->CreateEpochGuard();
-    auto* gc = gc_.get();
-    const auto* bin_key = ConvertToBinaryData(key);
-    const void* src = GetSrcAddr(payload);
-    auto create_pay = [&]() { return Record::FromPayload(gc, src, pay_len); };
-
-    Stack stack{};
-    stack.reserve(sizeof(Key));
-    while (true) {
-      RecordRef rec_ref{};
-      const auto offset = SearchTargetNode(stack, bin_key, key_len, &rec_ref);
-      auto* node = std::get<0>(stack.back());
-      if (!node || offset + 1 < key_len || offset < node->GetLevel()) {
-        // prefix matching failed
-        if (InsertNewNodes(stack, rec_ref, bin_key, key_len, create_pay)) return true;
-        continue;
-      }
-
-      // the key ends in the current node
-      assert(offset < key_len);
-      auto& grd = std::get<2>(stack.back());
-      const auto part_key = bin_key[offset];
-      rec_ref = node->SearchRecord(part_key);
-      if (!rec_ref) {
-        // the key does not exist, so insert a new record
-        if (InsertRecord(stack, bin_key, part_key, create_pay)) return true;
-        continue;
-      }
-
-      // there is a duplicate key, so check uniqueness
-      const auto record = rec_ref.Load();
-      if (record.HasPayload()) {
-        CopyPayload(record, old);
-        if (grd.VerifyVersion()) return false;
-        continue;
-      }
-      if (!record.HasChild()) {
-        // a record has been deleted, so reuse it
-        auto x_grd = grd.TryLockX(kInsDelMask);
-        if (!x_grd) continue;
-        rec_ref.SetPayload(gc, src, pay_len);
-        node->AddDeletedCount(-1);
-        VerIncrement<kInsDelMask>(x_grd);
-        return true;
-      }
-
-      // the child node may have a payload in its header
-      auto* child = record.GetChild();
-      auto child_grd = child->GetGuard();
-      if (!grd.VerifyVersion(kInsDelMask)) continue;
-
-      auto hdr_ref = child->GetPayloadRef();
-      if (const auto header = hdr_ref.Load(); header.HasPayload()) {
-        CopyPayload(header, old);
-        if (child_grd.VerifyVersion()) return false;
-        continue;
-      }
-      auto x_grd = child_grd.TryLockX(kInsDelMask);
-      if (!x_grd) continue;
-      hdr_ref.SetPayload(gc, src, pay_len);
-      VerIncrement<kInsDelMask>(x_grd);
-      return true;
-    }
+    return !Put<!kUpsert>(key, key_len, payload, pay_len, old);
   }
 
   /**
@@ -1356,6 +1342,9 @@ class Art
   /// @brief A flag for indicating a header contains a payload.
   static constexpr bool kInHeader = true;
 
+  /// @brief A flag for overwriting existing records in `Put`.
+  static constexpr bool kUpsert = true;
+
   /// @brief The number of bits for representing node levels.
   static constexpr size_t kLevelBitNum = component::kLevelBitNum;
 
@@ -1751,6 +1740,143 @@ class Art
       const auto child_ver = child_grd.GetVersion();
       stack.emplace_back(child, offset + 1, std::move(child_grd), child_ver);
       return {hdr_ref, kInHeader};
+    }
+  }
+
+  /**
+   * @brief Insert a given key/payload pair, or handle an existing record.
+   *
+   * @tparam kIsUpsert A flag for overwriting an existing record.
+   * @param[in] key A target key.
+   * @param[in] key_len The length of a target key.
+   * @param[in] payload A target payload.
+   * @param[in] pay_len The length of a target payload.
+   * @param[out] old A buffer for storing an existing payload (ignored if
+   * nullptr).
+   * @param[in] merger A function for merging payloads (only used for upserts).
+   * @retval true if the key exists (i.e., the record is updated for upserts).
+   * @retval false if a new record is inserted.
+   * @throws std::invalid_argument if the key or payload length is invalid.
+   */
+  template <bool kIsUpsert>
+  auto
+  Put(  //
+      const Key& key,
+      const size_t key_len,
+      const Payload& payload,
+      const size_t pay_len,
+      PayloadBuf* const old,
+      Merger<Payload, Payload> merger = nullptr)  //
+      -> bool
+  {
+    VerifyKeyLength(key_len);
+    VerifyPayloadLength(pay_len);
+    const auto gc_grd = gc_->CreateEpochGuard();
+    auto* gc = gc_.get();
+    const auto* bin_key = ConvertToBinaryData(key);
+    const void* src = GetSrcAddr(payload);
+    auto create_pay = [&]() { return Record::FromPayload(gc, src, pay_len); };
+
+    Stack stack{};
+    stack.reserve(sizeof(Key));
+    while (true) {
+      RecordRef rec_ref{};
+      const auto offset = SearchTargetNode(stack, bin_key, key_len, &rec_ref);
+      auto* node = std::get<0>(stack.back());
+      if (!node || offset + 1 < key_len || offset < node->GetLevel()) {
+        // prefix matching failed
+        if (InsertNewNodes(stack, rec_ref, bin_key, key_len, create_pay)) return false;
+        continue;
+      }
+
+      // the key ends in the current node
+      assert(offset < key_len);
+      auto& grd = std::get<2>(stack.back());
+      const auto part_key = bin_key[offset];
+      rec_ref = node->SearchRecord(part_key);
+      if (!rec_ref) {
+        // the key does not exist, so insert a new record
+        if (InsertRecord(stack, bin_key, part_key, create_pay)) return false;
+        continue;
+      }
+
+      // there is a duplicate key, so check uniqueness or overwrite it
+      const auto record = rec_ref.Load();
+      if (record.HasPayload()) {
+        if (StoreOrCopyPayload<kIsUpsert>(grd, rec_ref, record, src, pay_len, old, merger)) {
+          return true;
+        }
+        continue;
+      }
+      if (!record.HasChild()) {
+        // a record has been deleted, so reuse it
+        auto x_grd = grd.TryLockX(kInsDelMask);
+        if (!x_grd) continue;
+        rec_ref.SetPayload(gc, src, pay_len);
+        node->AddDeletedCount(-1);
+        VerIncrement<kInsDelMask>(x_grd);
+        return false;
+      }
+
+      // the child node may have a payload in its header
+      auto* child = record.GetChild();
+      auto child_grd = child->GetGuard();
+      if (!grd.VerifyVersion(kInsDelMask)) continue;
+
+      auto hdr_ref = child->GetPayloadRef();
+      if (const auto header = hdr_ref.Load(); header.HasPayload()) {
+        if (StoreOrCopyPayload<kIsUpsert>(child_grd, hdr_ref, header, src, pay_len, old, merger)) {
+          return true;
+        }
+        continue;
+      }
+      auto x_grd = child_grd.TryLockX(kInsDelMask);
+      if (!x_grd) continue;
+      hdr_ref.SetPayload(gc, src, pay_len);
+      VerIncrement<kInsDelMask>(x_grd);
+      return false;
+    }
+  }
+
+  /**
+   * @brief Overwrite or copy an existing payload found with a given guard.
+   *
+   * For upserts, this function locks the node with the guard and overwrites the
+   * payload (unlocking increments the update version). Otherwise, it copies the
+   * payload and verifies that the node has not been modified.
+   *
+   * @tparam kIsUpsert A flag for overwriting the payload.
+   * @param[in] grd The guard of the node containing the payload.
+   * @param[in] rec_ref A reference to the payload.
+   * @param[in] record The payload loaded from `rec_ref`.
+   * @param[in] payload The address of a given payload.
+   * @param[in] pay_len The length of the given payload.
+   * @param[out] old A buffer for storing the existing payload (ignored if
+   * nullptr).
+   * @param[in] merger A function for merging payloads.
+   * @retval true if succeeded.
+   * @retval false if the node has been modified (i.e., retry is required).
+   */
+  template <bool kIsUpsert>
+  auto
+  StoreOrCopyPayload(  //
+      OptGuard& grd,
+      RecordRef rec_ref,
+      const Record& record,
+      const void* payload,
+      const size_t pay_len,
+      PayloadBuf* const old,
+      Merger<Payload, Payload> merger)  //
+      -> bool
+  {
+    if constexpr (kIsUpsert) {
+      auto x_grd = grd.TryLockX(kInsDelMask);
+      if (!x_grd) return false;
+      StorePayload(rec_ref, payload, pay_len, old, merger);
+      return true;
+    } else {
+      CopyPayload(record, old);
+      return grd.VerifyVersion();
     }
   }
 

@@ -170,6 +170,27 @@ AddDeltaMerger(  //
 }
 
 /**
+ * @brief Add a payload to a current payload.
+ *
+ * @param old_pay A current payload.
+ * @param delta A payload to be added.
+ * @param out_pay A buffer for a merged payload.
+ * @return The length of the merged payload.
+ */
+auto
+AddMerger(  //
+    const uint64_t* old_pay,
+    size_t /*old_len*/,
+    const uint64_t* delta,
+    size_t /*delta_len*/,
+    uint64_t* out_pay)  //
+    -> size_t
+{
+  *out_pay = *old_pay + *delta;
+  return sizeof(uint64_t);
+}
+
+/**
  * @brief Append a delta to a current variable-length payload.
  *
  * @tparam T A class of deltas.
@@ -307,6 +328,40 @@ class ArtFixture : public testing::Test
       -> std::optional<Payload>
   {
     return index.Read(key.data(), key.size());
+  }
+
+  /**
+   * @brief Write a given key with a payload created from a given value.
+   *
+   * @param index A target index.
+   * @param key A variable-length key.
+   * @param val A seed value of a payload.
+   */
+  static void
+  Write(  //
+      VarIndex& index,
+      std::string key,
+      const uint64_t val)
+  {
+    index.Write(key.data(), MakePayload(val), key.size());
+  }
+
+  /**
+   * @brief Upsert a given key with a payload created from a given value.
+   *
+   * @param index A target index.
+   * @param key A variable-length key.
+   * @param val A seed value of a payload.
+   * @return The previous payload if the key exists.
+   */
+  static auto
+  Upsert(  //
+      VarIndex& index,
+      std::string key,
+      const uint64_t val)  //
+      -> std::optional<Payload>
+  {
+    return index.Upsert(key.data(), MakePayload(val), key.size());
   }
 
   /**
@@ -606,6 +661,97 @@ class ArtFixture : public testing::Test
       EXPECT_TRUE(is_valid(id, read(id)));
     }
   }
+
+  /**
+   * @brief Upsert and delete the same keys from multiple threads while other
+   * threads read them, and verify the results.
+   *
+   * Each writer upserts all the keys with one of two payloads (i.e.,
+   * `MakePayload(id)` or `MakePayload(id + key_num)`), deletes all of them, and
+   * then upserts them again in random order. Since each writer finishes with
+   * upserts, all the keys must remain, and the number of upserts inserting new
+   * records minus that of successful deletions must equal the number of keys.
+   *
+   * @tparam UpsertFunc A class of functions for upserting the i-th key.
+   * @tparam DeleteFunc A class of functions for deleting the i-th key.
+   * @tparam ReadFunc A class of functions for reading the i-th key.
+   * @param key_num The number of keys.
+   * @param upsert A function for upserting the i-th key with a given value.
+   * @param del A function for deleting the i-th key.
+   * @param read A function for reading the i-th key.
+   */
+  template <class UpsertFunc, class DeleteFunc, class ReadFunc>
+  static void
+  VerifyConcurrentUpserts(  //
+      const size_t key_num,
+      const UpsertFunc& upsert,
+      const DeleteFunc& del,
+      const ReadFunc& read)
+  {
+    std::atomic_size_t inserted{0};
+    std::atomic_size_t deleted{0};
+    std::atomic_size_t mismatched{0};
+    std::atomic_bool done{false};
+    auto is_valid = [&](const size_t id, const std::optional<Payload>& val) {
+      return val && (*val == MakePayload(id) || *val == MakePayload(id + key_num));
+    };
+
+    auto writer = [&](const size_t seed) {
+      std::mt19937_64 rand{seed};
+      std::vector<size_t> ids(key_num);
+      std::iota(ids.begin(), ids.end(), 0);
+      for (const auto is_upsert : {true, false, true}) {
+        std::shuffle(ids.begin(), ids.end(), rand);
+        for (const auto id : ids) {
+          if (is_upsert) {
+            const auto val = (seed % 2 == 0) ? id : id + key_num;
+            if (const auto& old = upsert(id, val); !old) {
+              inserted.fetch_add(1, std::memory_order_relaxed);
+            } else if (!is_valid(id, old)) {
+              mismatched.fetch_add(1, std::memory_order_relaxed);
+            }
+          } else if (const auto& old = del(id); old) {
+            deleted.fetch_add(1, std::memory_order_relaxed);
+            if (!is_valid(id, old)) {
+              mismatched.fetch_add(1, std::memory_order_relaxed);
+            }
+          }
+        }
+      }
+    };
+    auto reader = [&](const size_t seed) {
+      std::mt19937_64 rand{seed};
+      std::uniform_int_distribution<size_t> dist{0, key_num - 1};
+      while (!done.load(std::memory_order_acquire)) {
+        const auto id = dist(rand);
+        if (const auto& val = read(id); val && !is_valid(id, val)) {
+          mismatched.fetch_add(1, std::memory_order_relaxed);
+        }
+      }
+    };
+
+    std::vector<std::thread> readers{};
+    for (size_t i = 0; i < kReaderNum; ++i) {
+      readers.emplace_back(reader, i);
+    }
+    std::vector<std::thread> writers{};
+    for (size_t i = 0; i < kWriterNum; ++i) {
+      writers.emplace_back(writer, kReaderNum + i);
+    }
+    for (auto& t : writers) {
+      t.join();
+    }
+    done.store(true, std::memory_order_release);
+    for (auto& t : readers) {
+      t.join();
+    }
+
+    EXPECT_EQ(mismatched.load(), 0);
+    EXPECT_EQ(inserted.load() - deleted.load(), key_num);
+    for (size_t id = 0; id < key_num; ++id) {
+      EXPECT_TRUE(is_valid(id, read(id)));
+    }
+  }
 };
 
 /*############################################################################*
@@ -775,6 +921,56 @@ TYPED_TEST(ArtFixture, InsertUpdateDeleteHandlePrefixKeys)
   EXPECT_EQ(TestFixture::Read(index, long_key), TestFixture::MakePayload(3));
 }
 
+TYPED_TEST(ArtFixture, PrefixKeysCanBeWrittenInAnyOrder)
+{
+  for (const auto short_first : {true, false}) {
+    typename TestFixture::VarIndex index{};
+    auto short_key = TestFixture::MakeKey(10);
+    auto long_key = TestFixture::MakeKey(11);
+
+    if (short_first) {
+      TestFixture::Write(index, short_key, 1);
+      TestFixture::Write(index, long_key, 2);
+    } else {
+      TestFixture::Write(index, long_key, 2);
+      TestFixture::Write(index, short_key, 1);
+    }
+    EXPECT_EQ(TestFixture::Read(index, short_key), TestFixture::MakePayload(1));
+    EXPECT_EQ(TestFixture::Read(index, long_key), TestFixture::MakePayload(2));
+
+    // existing records (including one in a header) are overwritten
+    TestFixture::Write(index, short_key, 3);
+    TestFixture::Write(index, long_key, 4);
+    EXPECT_EQ(TestFixture::Read(index, short_key), TestFixture::MakePayload(3));
+    EXPECT_EQ(TestFixture::Read(index, long_key), TestFixture::MakePayload(4));
+  }
+}
+
+TYPED_TEST(ArtFixture, UpsertReturnsWhetherKeysExist)
+{
+  typename TestFixture::VarIndex index{};
+  auto short_key = TestFixture::MakeKey(10);
+  auto long_key = TestFixture::MakeKey(20);
+
+  // new records (including one in a header) are inserted
+  EXPECT_FALSE(TestFixture::Upsert(index, long_key, 1));
+  EXPECT_FALSE(TestFixture::Upsert(index, short_key, 2));
+
+  // existing records are updated, and their previous payloads are returned
+  EXPECT_EQ(TestFixture::Upsert(index, long_key, 3), TestFixture::MakePayload(1));
+  EXPECT_EQ(TestFixture::Upsert(index, short_key, 4), TestFixture::MakePayload(2));
+  EXPECT_EQ(TestFixture::Read(index, long_key), TestFixture::MakePayload(3));
+  EXPECT_EQ(TestFixture::Read(index, short_key), TestFixture::MakePayload(4));
+
+  // deleted records are reused
+  EXPECT_TRUE(TestFixture::Delete(index, long_key));
+  EXPECT_TRUE(TestFixture::Delete(index, short_key));
+  EXPECT_FALSE(TestFixture::Upsert(index, long_key, 5));
+  EXPECT_FALSE(TestFixture::Upsert(index, short_key, 6));
+  EXPECT_EQ(TestFixture::Read(index, long_key), TestFixture::MakePayload(5));
+  EXPECT_EQ(TestFixture::Read(index, short_key), TestFixture::MakePayload(6));
+}
+
 /*############################################################################*
  * Test definitions: node types
  *############################################################################*/
@@ -849,6 +1045,28 @@ TYPED_TEST(ArtFixture, ExistingKeysCanBeUpdatedInEachNodeType)
       EXPECT_EQ(index.Read(key), TestFixture::MakePayload(key + 1)) << "cap: " << cap;
       EXPECT_TRUE(index.Delete(key)) << "cap: " << cap;
       EXPECT_FALSE(index.Update(key, TestFixture::MakePayload(key))) << "cap: " << cap;
+    }
+  }
+}
+
+TYPED_TEST(ArtFixture, ExistingKeysCanBeUpsertedInEachNodeType)
+{
+  for (const auto cap : kNodeCapacities) {
+    typename TestFixture::FixIndex index{};
+    for (uint64_t key = 0; key < cap; ++key) {
+      index.Write(key, TestFixture::MakePayload(key));
+    }
+
+    for (uint64_t key = 0; key < cap; ++key) {
+      EXPECT_EQ(index.Upsert(key, TestFixture::MakePayload(key + 1)), TestFixture::MakePayload(key))
+          << "cap: " << cap;
+      EXPECT_EQ(index.Read(key), TestFixture::MakePayload(key + 1)) << "cap: " << cap;
+    }
+
+    // a new key expands the node
+    EXPECT_FALSE(index.Upsert(cap, TestFixture::MakePayload(cap))) << "cap: " << cap;
+    for (uint64_t key = 0; key <= cap; ++key) {
+      EXPECT_TRUE(index.Read(key)) << "cap: " << cap;
     }
   }
 }
@@ -1258,6 +1476,67 @@ TYPED_TEST(ArtFixture, ConcurrentUpdatesOfPrefixKeysAreConsistent)
       [&](const size_t id) { return TestFixture::Read(index, keys[id]); });
 }
 
+TYPED_TEST(ArtFixture, ConcurrentUpsertsOfRandomKeysAreConsistent)
+{
+  // random keys race on inserting, overwriting, and deleting the same records
+  typename TestFixture::FixIndex index{};
+  std::vector<uint64_t> keys(kConcurrentKeyNum);
+  std::generate(keys.begin(), keys.end(), std::mt19937_64{0});
+
+  TestFixture::VerifyConcurrentUpserts(
+      kConcurrentKeyNum,
+      [&](const size_t id, const uint64_t val) {
+        return index.Upsert(keys[id], TestFixture::MakePayload(val), sizeof(uint64_t));
+      },
+      [&](const size_t id) { return index.Delete(keys[id], sizeof(uint64_t)); },
+      [&](const size_t id) { return index.Read(keys[id], sizeof(uint64_t)); });
+}
+
+TYPED_TEST(ArtFixture, ConcurrentUpsertsOfPrefixKeysAreConsistent)
+{
+  // decimal keys upsert payloads in headers while nodes are inserted and removed
+  typename TestFixture::VarIndex index{};
+  std::vector<std::string> keys{};
+  keys.reserve(kConcurrentKeyNum);
+  for (size_t id = 0; id < kConcurrentKeyNum; ++id) {
+    keys.emplace_back(std::to_string(id));
+  }
+
+  TestFixture::VerifyConcurrentUpserts(
+      kConcurrentKeyNum,
+      [&](const size_t id, const uint64_t val) {
+        return TestFixture::Upsert(index, keys[id], val);
+      },
+      [&](const size_t id) { return TestFixture::Delete(index, keys[id]); },
+      [&](const size_t id) { return TestFixture::Read(index, keys[id]); });
+}
+
+TEST(ArtConcurrencyTest, ConcurrentWritesWithMergersAreAtomic)
+{
+  // the first write of each key inserts a record, and the others merge payloads
+  constexpr size_t kKeyNum = 16;
+  constexpr uint64_t kWriteNum = 10000;
+  ArtFixLen<uint64_t, uint64_t> index{};
+
+  std::vector<std::thread> writers{};
+  for (size_t i = 0; i < kWriterNum; ++i) {
+    writers.emplace_back([&]() {
+      for (uint64_t j = 0; j < kWriteNum; ++j) {
+        index.Write(j % kKeyNum, 1UL, sizeof(uint64_t), &AddMerger);
+      }
+    });
+  }
+  for (auto& t : writers) {
+    t.join();
+  }
+
+  uint64_t sum = 0;
+  for (uint64_t key = 0; key < kKeyNum; ++key) {
+    sum += index.Read(key).value_or(0);
+  }
+  EXPECT_EQ(sum, kWriterNum * kWriteNum);
+}
+
 TEST(ArtConcurrencyTest, ConcurrentDeltaUpdatesAreAtomic)
 {
   // each update reads and modifies a payload in a block under the lock
@@ -1571,11 +1850,43 @@ TEST_F(VarPayloadFixture, MergersCanChangePayloadLengths)
   EXPECT_EQ(Read(key), MakePayload(8, 0));
 }
 
+TEST_F(VarPayloadFixture, UpsertWithMergersReturnsPreviousPayloads)
+{
+  std::string key = "key";
+  auto base = MakePayload(3, 0);
+  auto delta = MakePayload(5, 3);
+  PayloadBuf old{};
+
+  // the merger is not used for inserting a new record
+  EXPECT_FALSE(index_.Upsert(key.data(), key.size(), base.data(), base.size(), &old,
+                             &AppendDeltaMerger<std::byte>));
+  EXPECT_EQ(Read(key), base);
+
+  EXPECT_TRUE(index_.Upsert(key.data(), key.size(), delta.data(), delta.size(), &old,
+                            &AppendDeltaMerger<std::byte>));
+  EXPECT_EQ(std::vector<std::byte>(&(old.data[0]), &(old.data[0]) + old.len), base);
+  EXPECT_EQ(Read(key), MakePayload(8, 0));
+}
+
+TEST_F(VarPayloadFixture, WritesChangingPayloadLengthsSucceed)
+{
+  std::string key = "key";
+  for (const size_t len : std::vector<size_t>{0, 1, kMaxVarPaySize, 0, 16, 3}) {
+    auto payload = MakePayload(len, len);
+    index_.Write(key.data(), key.size(), payload.data(), payload.size());
+    EXPECT_EQ(Read(key), payload) << "length: " << len;
+  }
+}
+
 TEST_F(VarPayloadFixture, InvalidPayloadLengthsThrowExceptions)
 {
   std::string key = "key";
   auto payload = MakePayload(kMaxVarPaySize + 1, 0);
   EXPECT_THROW(std::ignore = index_.Insert(key.data(), key.size(), payload.data(), payload.size()),
+               std::invalid_argument);
+  EXPECT_THROW(std::ignore = index_.Upsert(key.data(), key.size(), payload.data(), payload.size()),
+               std::invalid_argument);
+  EXPECT_THROW(index_.Write(key.data(), key.size(), payload.data(), payload.size()),
                std::invalid_argument);
 
   // fixed-length payloads must have just sizeof(Payload) bytes

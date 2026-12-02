@@ -126,6 +126,7 @@
     "SIMD",
     "STREQUAL",
     "tsan",
+    "upserts",
     "varlen",
     "VARLEN",
     "Warray",
