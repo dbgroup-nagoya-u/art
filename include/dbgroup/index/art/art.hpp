@@ -144,6 +144,21 @@ class Art
   template <bool kForward = true>
   class Iterator;
 
+  /**
+   * @brief A class for constructing ARTs with given parameters.
+   *
+   * If a garbage collector is given, the built ART shares it, and so the
+   * parameters of garbage collection are ignored.
+   *
+   * @tparam T A class to be constructed (this class or a class whose
+   * constructors receive the same arguments, such as `ArtFixLen`).
+   */
+  template <class T>
+  class BuilderFor;
+
+  /// @brief A class for constructing ARTs with given parameters.
+  using Builder = BuilderFor<Art>;
+
   /*##########################################################################*
    * Public constructors and assignment operators
    *##########################################################################*/
@@ -1616,6 +1631,110 @@ class Art
     size_t pay_len_{};
   };
 
+  template <class T>
+  class BuilderFor
+  {
+   public:
+    /*########################################################################*
+     * Public constructors and assignment operators
+     *########################################################################*/
+
+    BuilderFor() = default;
+
+    BuilderFor(const BuilderFor&) = default;
+    BuilderFor(BuilderFor&&) noexcept = default;
+
+    auto operator=(const BuilderFor&) -> BuilderFor& = default;
+    auto operator=(BuilderFor&&) noexcept -> BuilderFor& = default;
+
+    /*########################################################################*
+     * Public destructors
+     *########################################################################*/
+
+    ~BuilderFor() = default;
+
+    /*########################################################################*
+     * Public utilities
+     *########################################################################*/
+
+    /**
+     * @brief Construct an ART with the set parameters.
+     *
+     * @return A constructed ART.
+     * @note If a garbage collector is set, the ART uses it instead of creating
+     * a new one with the set parameters.
+     */
+    [[nodiscard]]
+    auto
+    Build() const  //
+        -> std::unique_ptr<T>
+    {
+      if (gc_) return std::make_unique<T>(gc_);
+      return std::make_unique<T>(gc_interval_, gc_thread_num_);
+    }
+
+    /*########################################################################*
+     * Public setters
+     *########################################################################*/
+
+    /**
+     * @param gc_interval_ms The interval of garbage collection [ms].
+     * @return Oneself.
+     * @note This value is ignored if a garbage collector is set.
+     */
+    auto
+    SetGCInterval(                             //
+        const size_t gc_interval_ms) noexcept  //
+        -> BuilderFor&
+    {
+      gc_interval_ = gc_interval_ms;
+      return *this;
+    }
+
+    /**
+     * @param gc_thread_num The number of threads for garbage collection.
+     * @return Oneself.
+     * @note This value is ignored if a garbage collector is set.
+     */
+    auto
+    SetGCThreadNum(                           //
+        const size_t gc_thread_num) noexcept  //
+        -> BuilderFor&
+    {
+      gc_thread_num_ = gc_thread_num;
+      return *this;
+    }
+
+    /**
+     * @param gc A garbage collector shared with other indexes.
+     * @return Oneself.
+     * @note A set garbage collector takes priority over the parameters of
+     * garbage collection.
+     */
+    auto
+    SetGC(                                //
+        std::shared_ptr<GC> gc) noexcept  //
+        -> BuilderFor&
+    {
+      gc_ = std::move(gc);
+      return *this;
+    }
+
+   private:
+    /*########################################################################*
+     * Internal member variables
+     *########################################################################*/
+
+    /// @brief The interval of garbage collection [ms].
+    size_t gc_interval_{kDefaultGCTime};
+
+    /// @brief The number of threads for garbage collection.
+    size_t gc_thread_num_{kDefaultGCThreadNum};
+
+    /// @brief A garbage collector shared with other indexes (if set).
+    std::shared_ptr<GC> gc_{};
+  };
+
  private:
   /*##########################################################################*
    * Internal constants
@@ -2985,9 +3104,17 @@ class ArtFixLen : public FixLenWrapper<Art<Key, Payload, GC, Lock, Delta>>
    * Type aliases
    *##########################################################################*/
 
-  using Wrapper = FixLenWrapper<Art<Key, Payload, GC, Lock, Delta>>;
+  using Index = Art<Key, Payload, GC, Lock, Delta>;
+  using Wrapper = FixLenWrapper<Index>;
 
  public:
+  /*##########################################################################*
+   * Public type declarations
+   *##########################################################################*/
+
+  /// @brief A class for constructing ARTs with given parameters.
+  using Builder = typename Index::template BuilderFor<ArtFixLen>;
+
   /*##########################################################################*
    * Public constructors and assignment operators
    *##########################################################################*/

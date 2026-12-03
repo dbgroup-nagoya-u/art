@@ -73,6 +73,25 @@ target_link_libraries(
 )
 ```
 
+### Construction
+
+Use `Art::Builder` to construct an ART with non-default parameters. Parameters that are not set use their default values.
+
+```cpp
+using Art_t = ::dbgroup::index::art::Art<uint64_t, uint64_t>;
+
+auto art = Art_t::Builder{}
+               .SetGCInterval(10)
+               .SetGCThreadNum(1)
+               .Build();  // std::unique_ptr<Art_t>
+```
+
+`ArtFixLen::Builder` provides the same setters, and its `Build` returns `std::unique_ptr<ArtFixLen>`.
+
+- `SetGCInterval`: The interval of garbage collection in milliseconds (default: `100`).
+- `SetGCThreadNum`: The number of worker threads for garbage collection (default: `1`).
+- `SetGC`: A garbage collector shared with other indexes. If it is set, the ART shares it, and so the parameters of garbage collection are ignored.
+
 ### Read/Write APIs
 
 We provide the same read/write APIs for the implemented indexes. See [here](https://github.com/dbgroup-nagoya-u/index-benchmark/wiki/Common-APIs-for-Index-Implementations) for common APIs and usage examples.

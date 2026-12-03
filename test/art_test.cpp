@@ -26,6 +26,7 @@
 #include <cstring>
 #include <limits>
 #include <map>
+#include <memory>
 #include <numeric>
 #include <optional>
 #include <random>
@@ -1428,6 +1429,65 @@ TYPED_TEST(ArtFixture, InsertAfterDeletingAllRecordsSucceeds)
   }
   for (uint64_t key = 0; key < kRecNum; ++key) {
     EXPECT_EQ(index.Read(key), TestFixture::MakePayload(key));
+  }
+}
+
+/*############################################################################*
+ * Test definitions: construction
+ *############################################################################*/
+
+TEST(ArtBuilderTest, BuiltIndexesStoreRecords)
+{
+  using Index = Art<uint64_t, uint64_t, BlockGC>;
+  auto index = Index::Builder{}.SetGCInterval(1).SetGCThreadNum(2).Build();
+  ASSERT_TRUE(index);
+  for (uint64_t key = 0; key < kRecNum; ++key) {
+    EXPECT_TRUE(index->Insert(key, sizeof(uint64_t), key, sizeof(uint64_t)));
+  }
+  for (uint64_t key = 0; key < kRecNum; ++key) {
+    EXPECT_TRUE(index->Delete(key, sizeof(uint64_t)));
+  }
+  for (uint64_t key = 0; key < kRecNum; ++key) {
+    EXPECT_FALSE(index->Read(key, sizeof(uint64_t), nullptr));
+  }
+}
+
+TEST(ArtBuilderTest, BuiltFixLenIndexesStoreRecords)
+{
+  using Index = ArtFixLen<uint64_t, uint64_t, BlockGC>;
+  auto index = Index::Builder{}.SetGCInterval(1).SetGCThreadNum(2).Build();
+  static_assert(std::is_same_v<decltype(index), std::unique_ptr<Index>>);
+  ASSERT_TRUE(index);
+  for (uint64_t key = 0; key < kRecNum; ++key) {
+    EXPECT_FALSE(index->Insert(key, key));
+  }
+  for (uint64_t key = 0; key < kRecNum; ++key) {
+    EXPECT_EQ(index->Read(key), key);
+  }
+}
+
+TEST(ArtBuilderTest, BuiltIndexesShareGivenGC)
+{
+  using Index = Art<uint64_t, uint64_t, BlockGC>;
+  auto gc = std::make_shared<BlockGC>(1);
+  std::unique_ptr<Index> index_a{};
+  std::unique_ptr<Index> index_b{};
+  {
+    auto builder = Index::Builder{}.SetGCInterval(0).SetGC(gc);  // the interval is ignored
+    index_a = builder.Build();
+    index_b = builder.Build();
+  }
+  EXPECT_EQ(gc.use_count(), 3);
+  for (uint64_t key = 0; key < kRecNum; ++key) {
+    EXPECT_TRUE(index_a->Insert(key, sizeof(uint64_t), key, sizeof(uint64_t)));
+    EXPECT_TRUE(index_b->Insert(key, sizeof(uint64_t), ~key >> 1UL, sizeof(uint64_t)));
+  }
+
+  // the GC outlives an index sharing it
+  index_a.reset();
+  EXPECT_EQ(gc.use_count(), 2);
+  for (uint64_t key = 0; key < kRecNum; ++key) {
+    EXPECT_TRUE(index_b->Delete(key, sizeof(uint64_t)));
   }
 }
 
