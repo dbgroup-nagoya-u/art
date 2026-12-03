@@ -19,6 +19,7 @@
 
 // C++ standard libraries
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -1639,6 +1640,36 @@ TYPED_TEST(ArtFixture, BackwardScansWithBoundaryPartialKeysReverseForwardScans)
   }
 }
 
+TYPED_TEST(ArtFixture, BackwardScansWithBoundsInCompressedPrefixesReverseForwardScans)
+{
+  // the records following "ab" are in a node with a compressed prefix "bbb"
+  typename TestFixture::VarIndex index{};
+  const std::vector<std::string> keys{"a", "ab", "abbbb1", "abbbb2", "ac"};
+  for (size_t i = 0; i < keys.size(); ++i) {
+    TestFixture::Write(index, keys[i], i);
+  }
+
+  // check boundary keys that diverge from the path at each position
+  const std::string path = "abbbb1";
+  std::vector<std::string> bounds{};
+  for (size_t len = 1; len <= path.size(); ++len) {
+    for (const auto c : {'a', 'b', 'c'}) {
+      auto& key = bounds.emplace_back(path.substr(0, len));
+      key.back() = c;
+    }
+  }
+  std::vector<typename TestFixture::VarScanKey> scan_keys = {std::nullopt};
+  for (auto& key : bounds) {
+    scan_keys.emplace_back(TestFixture::ToScanKey(key, true));
+    scan_keys.emplace_back(TestFixture::ToScanKey(key, false));
+  }
+  for (const auto& begin_key : scan_keys) {
+    for (const auto& end_key : scan_keys) {
+      TestFixture::VerifyBackwardScan(index, begin_key, end_key);
+    }
+  }
+}
+
 TYPED_TEST(ArtFixture, BackwardScansSkipDeletedRecords)
 {
   typename TestFixture::FixIndex index{};
@@ -2051,6 +2082,118 @@ TYPED_TEST(ArtFixture, ConcurrentScansOfPrefixKeysAreConsistent)
         }
         return results;
       });
+}
+
+TYPED_TEST(ArtFixture, ConcurrentScansDuringNodeReplacementsOnAllLevelsAreConsistent)
+{
+  // writers repeatedly expand and shrink the nodes on every level (including
+  // the root), so scans often find all the nodes of their snapshots removed
+  constexpr uint64_t kFanOut = 4;
+  constexpr size_t kRoundNum = 20000;
+  static_assert(kWriterNum <= kFanOut);
+  typename TestFixture::FixIndex index{};
+  auto make_key = [](const uint64_t b0, const uint64_t b1, const uint64_t b2, const uint64_t b7) {
+    return (b0 << 56UL) | (b1 << 48UL) | (b2 << 40UL) | b7;
+  };
+
+  // prepare full Node4s on four levels
+  std::vector<uint64_t> base_keys{};
+  for (uint64_t b0 = 0; b0 < kFanOut; ++b0) {
+    for (uint64_t b1 = 0; b1 < kFanOut; ++b1) {
+      for (uint64_t b2 = 0; b2 < kFanOut; ++b2) {
+        for (uint64_t b7 = 0; b7 < kFanOut; ++b7) {
+          const auto key = base_keys.emplace_back(make_key(b0, b1, b2, b7));
+          ASSERT_FALSE(index.Insert(key, TestFixture::MakePayload(key), sizeof(uint64_t)));
+        }
+      }
+    }
+  }
+
+  std::atomic_size_t scanned{0};
+  std::atomic_size_t mismatched{0};
+  std::atomic_bool done{false};
+  auto writer = [&](const uint64_t w) {
+    std::mt19937_64 rand{w};
+    std::uniform_int_distribution<uint64_t> dist{0, kFanOut - 1};
+    auto toggle = [&](const uint64_t key) {
+      index.Insert(key, TestFixture::MakePayload(key), sizeof(uint64_t));
+      index.Delete(key, sizeof(uint64_t));
+    };
+    for (size_t i = 0; i < kRoundNum; ++i) {
+      // the fifth child expands a Node4 into a Node16 and its deletion shrinks
+      // the node again, so each round replaces the nodes on a random path
+      const auto b1 = dist(rand);
+      const auto b2 = dist(rand);
+      const std::array<uint64_t, 3> keys{make_key(w, kFanOut, 0, 0),  //
+                                         make_key(w, b1, kFanOut, 0), make_key(w, b1, b2, kFanOut)};
+      for (const auto key : keys) {
+        index.Insert(key, TestFixture::MakePayload(key), sizeof(uint64_t));
+      }
+      toggle(make_key(kFanOut, w, 0, 0));  // the root
+      for (auto it = keys.rbegin(); it != keys.rend(); ++it) {
+        index.Delete(*it, sizeof(uint64_t));
+      }
+    }
+  };
+  auto scanner = [&](const size_t seed) {
+    std::mt19937_64 rand{seed};
+    std::uniform_int_distribution<size_t> dist{0, base_keys.size() - 1};
+    for (size_t i = 0; i == 0 || !done.load(std::memory_order_acquire); ++i) {
+      // alternate full scans and range scans in both directions
+      const auto forward = i % 2 == 0;
+      const auto ranged = i % 4 >= 2;
+      typename TestFixture::FixScanKey begin_key{};
+      typename TestFixture::FixScanKey end_key{};
+      size_t lo = 0;
+      size_t hi = base_keys.size() - 1;
+      if (ranged) {
+        lo = dist(rand);
+        hi = dist(rand);
+        if (lo > hi) {
+          std::swap(lo, hi);
+        }
+        begin_key = TestFixture::ToScanKey(base_keys[lo], kClosed);
+        end_key = TestFixture::ToScanKey(base_keys[hi], kClosed);
+      }
+
+      const auto& records = forward ? TestFixture::ScanAll(index, begin_key, end_key)
+                                    : TestFixture::ScanAllBackward(index, begin_key, end_key);
+      size_t found = 0;
+      std::optional<uint64_t> prev{};
+      for (const auto& [key, val] : records) {
+        const auto in_order = !prev || (forward ? *prev < key : *prev > key);
+        const auto in_range = !ranged || (key >= base_keys[lo] && key <= base_keys[hi]);
+        if (!in_order || !in_range || !(val == TestFixture::MakePayload(key))) {
+          mismatched.fetch_add(1, std::memory_order_relaxed);
+        }
+        found += std::binary_search(base_keys.begin(), base_keys.end(), key) ? 1 : 0;
+        prev = key;
+      }
+      if (found != hi - lo + 1) {
+        mismatched.fetch_add(1, std::memory_order_relaxed);
+      }
+      scanned.fetch_add(1, std::memory_order_relaxed);
+    }
+  };
+
+  std::vector<std::thread> scanners{};
+  for (size_t i = 0; i < kReaderNum; ++i) {
+    scanners.emplace_back(scanner, i);
+  }
+  std::vector<std::thread> writers{};
+  for (uint64_t w = 0; w < kWriterNum; ++w) {
+    writers.emplace_back(writer, w);
+  }
+  for (auto& t : writers) {
+    t.join();
+  }
+  done.store(true, std::memory_order_release);
+  for (auto& t : scanners) {
+    t.join();
+  }
+
+  EXPECT_EQ(mismatched.load(), 0);
+  EXPECT_GT(scanned.load(), 0);
 }
 
 TEST(ArtConcurrencyTest, ConcurrentWritesWithMergersAreAtomic)

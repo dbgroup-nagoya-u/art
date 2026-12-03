@@ -1006,20 +1006,18 @@ class Art
         // check a compressed key in the snapshot of a current node
         auto* snapshot = level.iter.GetNode();
         const auto p_cmp = snapshot->PrefixCmp(key_, key_len);
-        if (p_cmp > 0) {
-          // the subtree exceeds the end key, so begin from the previous record
-          pool_.emplace_back(std::move(level.snapshot));
-          MoveToPrevRecord();
-          return true;
-        }
-        if (p_cmp < 0) {
-          // all the records in the subtree precede the end key
+        const auto ends_in_prefix = snapshot->GetLevel() >= static_cast<size_t>(key_len);
+        if (p_cmp < 0 || (p_cmp == 0 && descend && ends_in_prefix)) {
+          // all the records in the subtree precede the end key (or belong to
+          // the subtree of the end key to be descended)
+          snapshot->CopyPrefixTo(key_, offset);
           stack_.emplace_back(std::move(level));
           MoveToLastRecord();
           return true;
         }
-        if (snapshot->GetLevel() >= static_cast<size_t>(key_len)) {
-          // the end key ends in the prefix, so only the header precedes it
+        if (p_cmp > 0 || ends_in_prefix) {
+          // the records in the subtree exceed the end key (or the end key ends
+          // in the prefix), so only the header precedes it
           stack_.emplace_back(std::move(level));
           LoadPosition();
           return true;
