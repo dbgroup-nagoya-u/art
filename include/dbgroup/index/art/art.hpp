@@ -75,11 +75,11 @@ namespace dbgroup::index::art
  * the other payloads are allocated separately.
  * @note Nodes and variable-length payloads are released (not reused) after GC,
  * and only the blocks of fixed-length payloads are reused.
- * @note The read, write, upsert, insert, update, and delete APIs are
- * thread-safe: they use optimistic lock coupling, where readers only verify
- * node versions and writers lock the nodes to be modified. While concurrency
- * control is being introduced, the scan APIs are disabled, and bulkload must
- * not be called concurrently with other APIs.
+ * @note All the APIs except bulkload are thread-safe: they use optimistic lock
+ * coupling, where readers only verify node versions and writers lock the nodes
+ * to be modified. Scans guarantee consistency per node: each node is copied
+ * into a consistent snapshot, and modifications after the copy may not be
+ * returned. Bulkload must not be called concurrently with other APIs.
  */
 template <class Key,
           class Payload,
@@ -130,6 +130,14 @@ class Art
 
   /**
    * @brief A class for iterating through scan results.
+   *
+   * This class scans the snapshots of nodes, each of which is a consistent
+   * copy of a node. Since published nodes never change their prefixes and
+   * payload blocks are never overwritten, the snapshot of a child is consistent
+   * with that of its parent even if the child has been removed from the tree.
+   * However, this class searches the current position again if a child has been
+   * removed (i.e., swapped or deleted) to read the latest nodes, reusing the
+   * snapshots of upper nodes that have not been removed.
    *
    * @tparam kForward A flag for indicating forward or backward order.
    */
@@ -243,6 +251,52 @@ class Art
       const auto exist = CopyPayload(record, out);
       if (grd.VerifyVersion()) return exist;
     }
+  }
+
+  /**
+   * @brief Perform a range scan in forward order with given keys.
+   *
+   * @param begin_key A pair of a begin key and its openness (true=closed).
+   * @param end_key A pair of an end key and its openness (true=closed).
+   * @return An iterator for accessing the records in forward order.
+   * @throws std::invalid_argument if the length of a given key is invalid.
+   * @note The iterator holds a guard for GC, so it must be destroyed before
+   * this index (long-lived iterators delay the release of garbage). Since GC
+   * guards cannot be nested, a thread holding the iterator must not call the
+   * other APIs.
+   */
+  [[nodiscard]]
+  auto
+  Scan(  //
+      const ScanKey& begin_key = std::nullopt,
+      const ScanKey& end_key = std::nullopt)  //
+      -> Iterator<true>
+  {
+    VerifyScanKeys(begin_key, end_key);
+    return Iterator<true>{begin_key, end_key, &root_, gc_->CreateEpochGuard()};
+  }
+
+  /**
+   * @brief Perform a range scan in backward order with given keys.
+   *
+   * @param begin_key A pair of a begin key and its openness (true=closed).
+   * @param end_key A pair of an end key and its openness (true=closed).
+   * @return An iterator for accessing the records in backward order.
+   * @throws std::invalid_argument if the length of a given key is invalid.
+   * @note The iterator holds a guard for GC, so it must be destroyed before
+   * this index (long-lived iterators delay the release of garbage). Since GC
+   * guards cannot be nested, a thread holding the iterator must not call the
+   * other APIs.
+   */
+  [[nodiscard]]
+  auto
+  ScanBackward(  //
+      const ScanKey& begin_key = std::nullopt,
+      const ScanKey& end_key = std::nullopt)  //
+      -> Iterator<false>
+  {
+    VerifyScanKeys(begin_key, end_key);
+    return Iterator<false>{begin_key, end_key, &root_, gc_->CreateEpochGuard()};
   }
 
   /*##########################################################################*
@@ -541,6 +595,9 @@ class Art
       /// @brief A flag for indicating the node is on the path of the end key
       /// (i.e., the preceding partial keys match the end key).
       bool on_end_path;
+
+      /// @brief The source node of the snapshot.
+      Node* node;
     };
 
     using IterStack = std::vector<Level>;
@@ -554,19 +611,23 @@ class Art
      * @brief Construct an empty iterator.
      *
      */
-    constexpr Iterator() = default;
+    Iterator() = default;
 
     /**
      * @brief Construct a new iterator object.
      *
      * @param begin_key A pair of a begin key and its openness (true=closed).
      * @param end_key A pair of an end key and its openness (true=closed).
-     * @param root The root node of a tree.
+     * @param root The root pointer of a tree.
+     * @param gc_grd A guard for protecting nodes and payloads from GC.
      */
     Iterator(  //
         const ScanKey& begin_key,
         const ScanKey& end_key,
-        Node* root)
+        const std::atomic<Node*>* root,
+        GCGuard&& gc_grd)
+        : gc_grd_{std::move(gc_grd)}
+        , root_{root}
     {
       if constexpr (kForward) {
         SetEndKey(end_key);
@@ -574,15 +635,11 @@ class Art
           // copy the search key to this instance
           const auto& [key, key_len, closed] = *begin_key;
           std::memcpy(key_, ConvertToBinaryData(key), key_len);
-          TrimStackWithEndKey(SearchBeginPath(root, static_cast<int64_t>(key_len), closed));
+          SearchBeginPath(static_cast<int64_t>(key_len), closed);
         } else {
-          MoveToLeftmost(root);
+          MoveToLeftmost();
         }
-
-        // the begin position may not have a live record
-        if (!stack_.empty() && !record_.HasPayload()) {
-          ++(*this);
-        }
+        MoveToLiveRecord();  // the begin position may not have a live record
 
         // an open begin key may be found in the header of a child node
         if (begin_key && !std::get<2>(*begin_key) && !stack_.empty()) {
@@ -600,18 +657,12 @@ class Art
           // copy the search key to this instance
           const auto& [key, key_len, closed] = *end_key;
           std::memcpy(key_, ConvertToBinaryData(key), key_len);
-          SearchEndPath(root, static_cast<int64_t>(key_len), closed);
+          SearchEndPath(static_cast<int64_t>(key_len), closed);
         } else {
-          MoveToRightmost(root);
+          MoveToRightmost();
         }
-
-        // the begin position may not have a live record
-        if (!stack_.empty() && !record_.HasPayload()) {
-          ++(*this);
-        } else {
-          StopIfBeyondEndKey();
-          FetchPayload();
-        }
+        MoveToLiveRecord();  // the begin position may not have a live record
+        FetchPayload();
       }
     }
 
@@ -663,15 +714,11 @@ class Art
     operator++()
     {
       if constexpr (kForward) {
-        do {
-          Forward();
-        } while (!stack_.empty() && !record_.HasPayload());
+        Forward();
       } else {
-        do {
-          Backward();
-        } while (!stack_.empty() && !record_.HasPayload());
-        StopIfBeyondEndKey();
+        Backward();
       }
+      MoveToLiveRecord();
       FetchPayload();
     }
 
@@ -750,6 +797,9 @@ class Art
     /// @brief The maximum size of payloads.
     static constexpr size_t kMaxPaySize = component::MaxPaySize<Payload>();
 
+    /// @brief A flag for beginning from the last record of a child node.
+    static constexpr bool kDescend = true;
+
     /*########################################################################*
      * Internal utilities for initialization
      *########################################################################*/
@@ -774,13 +824,11 @@ class Art
     /**
      * @brief Begin scanning from the header of a root node.
      *
-     * @param root The root node of a tree.
      */
     void
-    MoveToLeftmost(  //
-        Node* root)
+    MoveToLeftmost()
     {
-      auto&& level = MakeLevel(root, end_key_len_ > 0);
+      auto&& level = MakeRootLevel(end_key_len_ > 0);
       record_ = level.iter.GetNode()->GetRecord();
       stack_.emplace_back(std::move(level));
       offset_ = -1;
@@ -789,39 +837,66 @@ class Art
     /**
      * @brief Begin backward scanning from the last record of a root node.
      *
-     * @param root The root node of a tree.
      */
     void
-    MoveToRightmost(  //
-        Node* root)
+    MoveToRightmost()
     {
-      stack_.emplace_back(MakeLevel(root));
+      stack_.emplace_back(MakeRootLevel());
       MoveToLastRecord();
     }
 
     /**
      * @brief Search the begin position along the path of the begin key.
      *
-     * Note that this function assumes that the begin key is copied in `key_`
-     * before calling this function.
+     * If this iterator has levels (i.e., it restarts scanning), this function
+     * resumes the search from the last level. If a traversed child node has
+     * been removed from the tree, this function retries the search from the
+     * deepest node that has not been removed (see `RewindLevels`).
      *
-     * @param node A root node for searching.
      * @param key_len The length of the begin key.
      * @param closed A flag for indicating the begin position is
      * closed-interval.
-     * @return A stack of the snapshots of traversed nodes.
+     * @note This function assumes that the begin key is copied in `key_`
+     * before calling this function.
+     */
+    void
+    SearchBeginPath(  //
+        const int64_t key_len,
+        const bool closed)
+    {
+      auto stack = std::move(stack_);
+      stack_.clear();
+      while (!TrySearchBeginPath(stack, key_len, closed)) {
+        RewindLevels(stack);
+      }
+      TrimStackWithEndKey(std::move(stack));
+    }
+
+    /**
+     * @brief Try to search the begin position along the path of the begin key.
+     *
+     * Note that this function does not overwrite the begin key in `key_` before
+     * going down to a child node, so the search can be retried with it.
+     *
+     * @param[in,out] stack A stack of the snapshots of traversed nodes, whose
+     * last level is the header position of a node to begin the search (the
+     * search begins from the root if the stack is empty).
+     * @param[in] key_len The length of the begin key.
+     * @param[in] closed A flag for indicating the begin position is
+     * closed-interval.
+     * @retval true if the begin position is found.
+     * @retval false if a child node has been removed (i.e., retry is required).
      */
     auto
-    SearchBeginPath(  //
-        Node* node,
+    TrySearchBeginPath(  //
+        IterStack& stack,
         const int64_t key_len,
         const bool closed)  //
-        -> IterStack
+        -> bool
     {
-      IterStack stack{};
+      auto level = PopOrMakeRootLevel(stack, offset_);
       while (true) {
         // check a compressed key in the snapshot of a current node
-        auto&& level = MakeLevel(node);
         auto* snapshot = level.iter.GetNode();
         const auto p_cmp = snapshot->PrefixCmp(key_, key_len);
         if (p_cmp < 0) {
@@ -867,52 +942,87 @@ class Art
           record_ = Record{};  // ignore the current position
           break;
         }
-        node = record_.GetChild();
+        auto&& child = CopyChild(record_.GetChild());
+        if (!child) return false;
+        level = std::move(*child);
         ++offset_;
       }
 
-      return stack;
+      return true;
     }
 
     /**
      * @brief Search the begin position of backward scans along the end key.
      *
-     * Note that this function assumes that the end key is copied in `key_`
-     * before calling this function.
+     * If this iterator has levels (i.e., it restarts scanning), this function
+     * resumes the search from the last level. If a traversed child node has
+     * been removed from the tree, this function retries the search from the
+     * deepest node that has not been removed (see `RewindLevels`).
      *
-     * @param node A root node for searching.
      * @param key_len The length of the end key.
      * @param closed A flag for indicating the end key is closed-interval.
+     * @param descend A flag for beginning from the last record of the child
+     * node of the end key (i.e., the subtree of the end key is included).
+     * @note This function assumes that the end key is copied in `key_` before
+     * calling this function.
      */
     void
     SearchEndPath(  //
-        Node* node,
         const int64_t key_len,
-        const bool closed)
+        const bool closed,
+        const bool descend = false)
     {
-      int64_t offset = 0;
+      while (!TrySearchEndPath(key_len, closed, descend)) {
+        RewindLevels(stack_);
+      }
+    }
+
+    /**
+     * @brief Try to search the begin position of backward scans along the end
+     * key.
+     *
+     * The search begins from the header position of the last level in this
+     * iterator (or the root if there are no levels). Note that this function
+     * does not overwrite the end key in `key_` before going down to a child
+     * node, so the search can be retried with it.
+     *
+     * @param key_len The length of the end key.
+     * @param closed A flag for indicating the end key is closed-interval.
+     * @param descend A flag for beginning from the last record of the child
+     * node of the end key.
+     * @retval true if the begin position is found.
+     * @retval false if a child node has been removed (i.e., retry is required).
+     */
+    auto
+    TrySearchEndPath(  //
+        const int64_t key_len,
+        const bool closed,
+        const bool descend)  //
+        -> bool
+    {
+      int64_t offset{};
+      auto level = PopOrMakeRootLevel(stack_, offset);
       while (true) {
         // check a compressed key in the snapshot of a current node
-        auto&& level = MakeLevel(node);
         auto* snapshot = level.iter.GetNode();
         const auto p_cmp = snapshot->PrefixCmp(key_, key_len);
         if (p_cmp > 0) {
           // the subtree exceeds the end key, so begin from the previous record
           pool_.emplace_back(std::move(level.snapshot));
           MoveToPrevRecord();
-          return;
+          return true;
         }
         if (p_cmp < 0) {
           // all the records in the subtree precede the end key
           stack_.emplace_back(std::move(level));
           MoveToLastRecord();
-          return;
+          return true;
         }
         if (snapshot->GetLevel() >= static_cast<size_t>(key_len)) {
           // the end key ends in the prefix, so only the header precedes it
           stack_.emplace_back(std::move(level));
           LoadPosition();
-          return;
+          return true;
         }
 
         // the current node has the same prefix, so search a record region
@@ -923,7 +1033,7 @@ class Art
         if (iter.IsEnd() || (*iter).first != part_key) {
           // the end key does not exist in this node
           MoveToPrevRecord();
-          return;
+          return true;
         }
 
         LoadPosition();
@@ -932,20 +1042,26 @@ class Art
           if (record_.HasChild()) {
             if (!closed) {
               MoveToPrevRecord();  // the child node only has larger keys
-              return;
+              return true;
             }
+            if (descend) return GoDownToLastRecord();
+
             // the header of the child node may have the end key
-            stack_.emplace_back(MakeLevel(record_.GetChild()));
+            auto&& child = CopyChild(record_.GetChild());
+            if (!child) return false;
+            stack_.emplace_back(std::move(*child));
             LoadPosition();
           } else if (!closed) {
             MoveToPrevRecord();
           }
-          return;
+          return true;
         }
 
         // go down to the next level if possible
-        if (!record_.HasChild()) return;  // the current key precedes the end key
-        node = record_.GetChild();
+        if (!record_.HasChild()) return true;  // the current key precedes the end key
+        auto&& child = CopyChild(record_.GetChild());
+        if (!child) return false;
+        level = std::move(*child);
         ++offset;
       }
     }
@@ -955,18 +1071,19 @@ class Art
      * upper levels that are not required for the scan range.
      *
      * @param stack A stack of the snapshots of traversed nodes.
+     * @note This function assumes that this iterator has no levels.
      */
     void
     TrimStackWithEndKey(  //
         IterStack&& stack)
     {
-      if (end_key_len_ == 0) {
+      assert(stack_.empty());
+      if (stack.empty() || !stack.front().on_end_path) {
         // all the traversed nodes are in the scan range
         stack_ = std::move(stack);
         return;
       }
 
-      size_t offset = 0;
       for (auto&& level : stack) {
         if (!stack_.empty()) {
           // parents' prefix is smaller than the end key, so copy all the remaining nodes
@@ -975,9 +1092,8 @@ class Art
         }
 
         const auto* node = level.iter.GetNode();
-        offset += node->GetPrefixLength();
         const auto p_cmp = node->PrefixCmp(end_key_, end_key_len_);
-        const auto r_cmp = CompareWithEndKey(offset++);
+        const auto r_cmp = CompareWithEndKey(node->GetLevel());
         if (p_cmp > 0 || (p_cmp >= 0 && r_cmp > 0)) {
           // the prefix is larger than the end key
           break;
@@ -1006,7 +1122,10 @@ class Art
     Forward()
     {
       if (record_.HasChild()) {
-        GoDown();  // stop at the header position because it may include a payload
+        // stop at the header position because it may include a payload
+        if (!GoDown()) {
+          Restart();  // the child node has been removed
+        }
         return;
       }
 
@@ -1026,22 +1145,29 @@ class Art
      * @brief Go down to the child node of a current record.
      *
      * Note that this iterator stops at the header position of the child node.
+     *
+     * @retval true if the iterator goes down to the child node.
+     * @retval false if the child node has been removed.
      */
-    void
-    GoDown()
+    auto
+    GoDown()  //
+        -> bool
     {
       auto& parent = stack_.back();
       const auto on_end_path = parent.on_end_path && CompareWithEndKey(offset_) >= 0;
-      auto&& level = MakeLevel(record_.GetChild(), on_end_path);
-      record_ = level.iter.GetNode()->GetRecord();
+      auto&& level = CopyChild(record_.GetChild(), on_end_path);
+      if (!level) return false;
+
+      record_ = level->iter.GetNode()->GetRecord();
       if (on_end_path) {
         // the remaining records in the parent exceed the end key, so release it
         pool_.emplace_back(std::move(parent.snapshot));
-        parent = std::move(level);
+        parent = std::move(*level);
       } else {
         // keep the parent node for backtracking
-        stack_.emplace_back(std::move(level));
+        stack_.emplace_back(std::move(*level));
       }
+      return true;
     }
 
     /**
@@ -1137,7 +1263,9 @@ class Art
     Backward()
     {
       if (record_.HasChild()) {
-        GoDownToLastRecord();
+        if (!GoDownToLastRecord()) {
+          Restart(kDescend);  // the child node has been removed
+        }
         return;
       }
 
@@ -1155,15 +1283,22 @@ class Art
      *
      * Note that this iterator stops at the header position of the child node
      * if it has no records.
+     *
+     * @retval true if the iterator goes down to the child node.
+     * @retval false if the child node has been removed.
      */
-    void
-    GoDownToLastRecord()
+    auto
+    GoDownToLastRecord()  //
+        -> bool
     {
-      auto&& level = MakeLevel(record_.GetChild());
+      auto&& level = CopyChild(record_.GetChild());
+      if (!level) return false;
+
       auto offset = offset_ + 1;
-      level.iter.GetNode()->CopyPrefixTo(key_, offset);
-      stack_.emplace_back(std::move(level));
+      level->iter.GetNode()->CopyPrefixTo(key_, offset);
+      stack_.emplace_back(std::move(*level));
       MoveToLastRecord();
+      return true;
     }
 
     /**
@@ -1252,8 +1387,30 @@ class Art
     }
 
     /**
+     * @brief Move this iterator to the next live record if the current
+     * position does not have a payload.
+     *
+     */
+    void
+    MoveToLiveRecord()
+    {
+      if constexpr (kForward) {
+        while (!stack_.empty() && !record_.HasPayload()) {
+          Forward();
+        }
+      } else {
+        while (!stack_.empty() && !record_.HasPayload()) {
+          Backward();
+        }
+        StopIfBeyondEndKey();
+      }
+    }
+
+    /**
      * @brief Copy the payload of a current record into this iterator.
      *
+     * Note that payload blocks are never modified after being published, so
+     * the payloads in snapshots can be copied without verification.
      */
     void
     FetchPayload()
@@ -1263,7 +1420,91 @@ class Art
     }
 
     /**
-     * @brief Create a level with the snapshot of a given node.
+     * @brief Search the current position again.
+     *
+     * This function is called if a child node has been removed from the tree.
+     * Since the records preceding the current position have already been
+     * returned, the search begins from the current key (inclusive). The search
+     * resumes from the deepest level whose node has not been removed (see
+     * `RewindLevels`).
+     *
+     * @param descend A flag for beginning from the last record of the child
+     * node of the current key in backward scans.
+     */
+    void
+    Restart(  //
+        const bool descend = false)
+    {
+      const auto key_len = static_cast<int64_t>(GetKeyLength());
+      assert(key_len > 0);
+      record_ = Record{};
+      RewindLevels(stack_);
+      if constexpr (kForward) {
+        SearchBeginPath(key_len, kClosed);
+      } else {
+        SearchEndPath(key_len, kClosed, descend);
+      }
+    }
+
+    /**
+     * @brief Remove levels whose nodes have been removed from a given stack.
+     *
+     * Since published nodes never change their prefixes, a node that has not
+     * been removed remains at the same position in the tree. Thus, this
+     * function copies the node of the last level again, and removes the level
+     * if the node has been removed (repeating it for the upper levels). Note
+     * that the last level must be copied again because its snapshot may point
+     * to a removed child, but the snapshots of the upper levels are reused.
+     *
+     * @param stack A stack of the snapshots of traversed nodes.
+     * @note The last level of the returned stack indicates the header of a
+     * new snapshot (the stack may become empty).
+     */
+    void
+    RewindLevels(  //
+        IterStack& stack)
+    {
+      while (!stack.empty()) {
+        auto& level = stack.back();
+        auto&& copy = CopyChild(level.node, level.on_end_path);
+        pool_.emplace_back(std::move(level.snapshot));
+        if (copy) {
+          level = std::move(*copy);
+          return;
+        }
+        stack.pop_back();
+      }
+    }
+
+    /**
+     * @brief Pop the last level of a given stack to resume a search from it,
+     * or create the level of the root node if the stack is empty.
+     *
+     * @param[in,out] stack A stack of the snapshots of traversed nodes.
+     * @param[out] offset The begin position of the prefix of the returned
+     * level.
+     * @return A level whose iterator indicates the header of the snapshot.
+     */
+    auto
+    PopOrMakeRootLevel(  //
+        IterStack& stack,
+        int64_t& offset)  //
+        -> Level
+    {
+      if (stack.empty()) {
+        offset = 0;
+        return MakeRootLevel(kForward && end_key_len_ > 0);
+      }
+
+      auto level = std::move(stack.back());
+      stack.pop_back();
+      const auto* node = level.iter.GetNode();
+      offset = static_cast<int64_t>(node->GetLevel() - node->GetPrefixLength());
+      return level;
+    }
+
+    /**
+     * @brief Create a level with a consistent snapshot of a given node.
      *
      * Note that this function reuses the buffers of released levels.
      *
@@ -1273,9 +1514,9 @@ class Art
      * @return A level whose iterator indicates the header of the snapshot.
      */
     auto
-    MakeLevel(  //
+    CopyNode(  //
         Node* node,
-        const bool on_end_path = false)  //
+        const bool on_end_path)  //
         -> Level
     {
       NodeSnapshot snapshot{};
@@ -1283,13 +1524,68 @@ class Art
         snapshot = std::move(pool_.back());
         pool_.pop_back();
       }
-      auto* copy = snapshot.Copy(node);
-      return Level{std::move(snapshot), NodeIter{copy}, on_end_path};
+
+      auto grd = node->GetGuard();
+      Node* copy{};
+      do {
+        copy = snapshot.Copy(node);
+      } while (!grd.VerifyVersion());
+      return Level{std::move(snapshot), NodeIter{copy}, on_end_path, node};
+    }
+
+    /**
+     * @brief Create a level with the snapshot of the current root node.
+     *
+     * @param on_end_path A flag for indicating the node is on the path of the
+     * end key.
+     * @return A level whose iterator indicates the header of the snapshot.
+     */
+    auto
+    MakeRootLevel(                       //
+        const bool on_end_path = false)  //
+        -> Level
+    {
+      while (true) {
+        auto level = CopyNode(root_->load(kAcquire), on_end_path);
+        if (!level.iter.GetNode()->IsRemoved()) return level;
+        pool_.emplace_back(std::move(level.snapshot));  // the root has been swapped
+      }
+    }
+
+    /**
+     * @brief Create a level with the snapshot of a child node.
+     *
+     * Since published nodes never change their prefixes, the snapshot of a
+     * removed child is still consistent with that of its parent. However, this
+     * function rejects removed children to read the latest nodes.
+     *
+     * @param node A child node.
+     * @param on_end_path A flag for indicating the node is on the path of the
+     * end key.
+     * @return A level whose iterator indicates the header of the snapshot if
+     * the child has not been removed, or `std::nullopt` otherwise.
+     */
+    auto
+    CopyChild(  //
+        Node* node,
+        const bool on_end_path = false)  //
+        -> std::optional<Level>
+    {
+      auto level = CopyNode(node, on_end_path);
+      if (!level.iter.GetNode()->IsRemoved()) return level;
+      pool_.emplace_back(std::move(level.snapshot));
+      return std::nullopt;
     }
 
     /*########################################################################*
      * Internal member variables
      *########################################################################*/
+
+    /// @brief A guard for protecting nodes and payloads from GC.
+    GCGuard gc_grd_{};
+
+    /// @brief The root pointer of a tree.
+    const std::atomic<Node*>* root_{};
 
     /// @brief The stack of node snapshots and their iterators for each level.
     IterStack stack_{};
@@ -2184,27 +2480,30 @@ class Art
       new_node = Node4::CreateNodes(key, key_len, offset, payload);
     }
 
-    // move the header payload because it corresponds to the parent's partial
-    // key, and insert the original node
-    new_inner->MovePayloadFrom(node);
+    // copy the original node with a shorter prefix because published nodes
+    // must not change their prefixes, and move the header payload because it
+    // corresponds to the parent's partial key
     const auto node_key = node->GetPrefixAt(match_len);
-    node->ReducePrefix(match_len + 1);
-    new_inner->InsertRecord(node_key, node);
+    auto* new_child = node->CopyWithShorterPrefix(match_len + 1);
+    new_inner->MovePayloadFrom(new_child);
+    new_inner->InsertRecord(node_key, new_child);
 
     // insert new inner/leaf nodes
     if (new_node) {
       new_inner->InsertRecord(part_key, new_node);
     } else if (part_key == node_key) {
       // the key ends at the original node, so embed the payload in its header
-      node->GetPayloadRef().Move(payload);
+      new_child->GetPayloadRef().Move(payload);
     } else {
       new_inner->InsertRecord(part_key, payload);
     }
 
-    // update a child pointer in the parent node
+    // update a child pointer in the parent node and remove the original node
     parent->UpdateChild(key[p_offset + parent->GetPrefixLength()], new_inner);
-    VerIncrement<kSMOMask>(x_grd);
     VerIncrement<kInsDelMask>(p_x_grd);
+    node->SetRemoved();
+    VerIncrement<kSMOMask>(x_grd);
+    gc_->template AddGarbage<NodePage>(node);
     return true;
   }
 

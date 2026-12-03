@@ -40,6 +40,7 @@
 #include <gtest/gtest.h>
 
 // our libraries
+#include <dbgroup/index/utility.hpp>
 #include <dbgroup/lock/omcs_lock.hpp>
 #include <dbgroup/memory/epoch_based_gc.hpp>
 
@@ -248,6 +249,10 @@ class ArtFixture : public testing::Test
 
   using VarIndex = ArtFixLen<char*, Payload>;
   using FixIndex = ArtFixLen<uint64_t, Payload>;
+  using VarScanKey = std::optional<std::tuple<char*, size_t, bool>>;
+  using FixScanKey = std::optional<std::tuple<uint64_t, size_t, bool>>;
+  using VarRecords = std::vector<std::pair<std::string, Payload>>;
+  using FixRecords = std::vector<std::pair<uint64_t, Payload>>;
 
   /*##########################################################################*
    * Setup/Teardown
@@ -296,6 +301,34 @@ class ArtFixture : public testing::Test
   {
     std::string key(len, c);
     return key;
+  }
+
+  /**
+   * @param key A variable-length key.
+   * @param closed A flag for indicating a closed interval.
+   * @return A scan key.
+   */
+  static auto
+  ToScanKey(  //
+      std::string& key,
+      const bool closed)  //
+      -> VarScanKey
+  {
+    return std::make_tuple(key.data(), key.size(), closed);
+  }
+
+  /**
+   * @param key A fixed-length key.
+   * @param closed A flag for indicating a closed interval.
+   * @return A scan key.
+   */
+  static auto
+  ToScanKey(  //
+      const uint64_t key,
+      const bool closed)  //
+      -> FixScanKey
+  {
+    return std::make_tuple(key, sizeof(uint64_t), closed);
   }
 
   /**
@@ -394,6 +427,123 @@ class ArtFixture : public testing::Test
       -> std::optional<Payload>
   {
     return index.Delete(key.data(), key.size());
+  }
+
+  /**
+   * @param index A target index.
+   * @param begin_key A begin key if it exists.
+   * @param end_key An end key if it exists.
+   * @return All the records in a given range.
+   */
+  static auto
+  ScanAll(  //
+      VarIndex& index,
+      const VarScanKey& begin_key = std::nullopt,
+      const VarScanKey& end_key = std::nullopt)  //
+      -> VarRecords
+  {
+    VarRecords records{};
+    for (auto&& iter = index.Scan(begin_key, end_key); iter; ++iter) {
+      records.emplace_back(std::string(iter.GetKey(), iter.GetKeyLength()), iter.GetPayload());
+    }
+    return records;
+  }
+
+  /**
+   * @param index A target index.
+   * @param begin_key A begin key if it exists.
+   * @param end_key An end key if it exists.
+   * @return All the records in a given range.
+   */
+  static auto
+  ScanAll(  //
+      FixIndex& index,
+      const FixScanKey& begin_key = std::nullopt,
+      const FixScanKey& end_key = std::nullopt)  //
+      -> FixRecords
+  {
+    FixRecords records{};
+    for (auto&& iter = index.Scan(begin_key, end_key); iter; ++iter) {
+      records.emplace_back(iter.GetKey(), iter.GetPayload());
+    }
+    return records;
+  }
+
+  /**
+   * @param index A target index.
+   * @param begin_key A begin key if it exists.
+   * @param end_key An end key if it exists.
+   * @return All the records in a given range in backward order.
+   */
+  static auto
+  ScanAllBackward(  //
+      VarIndex& index,
+      const VarScanKey& begin_key = std::nullopt,
+      const VarScanKey& end_key = std::nullopt)  //
+      -> VarRecords
+  {
+    VarRecords records{};
+    for (auto&& iter = index.ScanBackward(begin_key, end_key); iter; ++iter) {
+      records.emplace_back(std::string(iter.GetKey(), iter.GetKeyLength()), iter.GetPayload());
+    }
+    return records;
+  }
+
+  /**
+   * @param index A target index.
+   * @param begin_key A begin key if it exists.
+   * @param end_key An end key if it exists.
+   * @return All the records in a given range in backward order.
+   */
+  static auto
+  ScanAllBackward(  //
+      FixIndex& index,
+      const FixScanKey& begin_key = std::nullopt,
+      const FixScanKey& end_key = std::nullopt)  //
+      -> FixRecords
+  {
+    FixRecords records{};
+    for (auto&& iter = index.ScanBackward(begin_key, end_key); iter; ++iter) {
+      records.emplace_back(iter.GetKey(), iter.GetPayload());
+    }
+    return records;
+  }
+
+  /**
+   * @brief Check a backward scan returns the reversed result of a forward scan.
+   *
+   * @tparam Index A class of indexes.
+   * @tparam ScanKey A class of scan keys.
+   * @param index A target index.
+   * @param begin_key A begin key if it exists.
+   * @param end_key An end key if it exists.
+   */
+  template <class Index, class ScanKey>
+  static void
+  VerifyBackwardScan(  //
+      Index& index,
+      const ScanKey& begin_key,
+      const ScanKey& end_key)
+  {
+    auto&& expected = ScanAll(index, begin_key, end_key);
+    std::reverse(expected.begin(), expected.end());
+    ASSERT_EQ(ScanAllBackward(index, begin_key, end_key), expected);
+  }
+
+  /**
+   * @param expected Expected key/value pairs.
+   * @return Expected records with payloads.
+   */
+  static auto
+  ToRecords(                                            //
+      const std::map<std::string, uint64_t>& expected)  //
+      -> VarRecords
+  {
+    VarRecords records{};
+    for (const auto& [key, val] : expected) {
+      records.emplace_back(key, MakePayload(val));
+    }
+    return records;
   }
 
   /**
@@ -752,6 +902,134 @@ class ArtFixture : public testing::Test
       EXPECT_TRUE(is_valid(id, read(id)));
     }
   }
+
+  /**
+   * @brief Scan keys from multiple threads while other threads modify them,
+   * and verify the results.
+   *
+   * The first half of keys (i.e., `id < key_num`) are inserted beforehand and
+   * never deleted, and writers update them with one of two payloads (i.e.,
+   * `MakePayload(id)` or `MakePayload(id + 2 * key_num)`). The writers also
+   * insert and delete the other half of keys (with `MakePayload(id)`) to
+   * modify the structure. Since nodes are scanned with their snapshots, each
+   * scan must return all the keys in the first half within its range in
+   * order, and all the returned payloads must be valid.
+   *
+   * @tparam InsertFunc A class of functions for inserting the i-th key.
+   * @tparam UpdateFunc A class of functions for updating the i-th key.
+   * @tparam DeleteFunc A class of functions for deleting the i-th key.
+   * @tparam ScanFunc A class of functions for scanning keys.
+   * @param key_num The number of keys that are never deleted.
+   * @param ranks The rank of each key in the key order.
+   * @param insert A function for inserting the i-th key with its payload.
+   * @param update A function for updating the i-th key with a given value.
+   * @param del A function for deleting the i-th key.
+   * @param scan A function for scanning keys between the i-th and j-th keys
+   * (inclusive and unbounded if not given) in a given order, which returns
+   * the IDs of keys with their payloads.
+   */
+  template <class InsertFunc, class UpdateFunc, class DeleteFunc, class ScanFunc>
+  static void
+  VerifyConcurrentScans(  //
+      const size_t key_num,
+      const std::vector<size_t>& ranks,
+      const InsertFunc& insert,
+      const UpdateFunc& update,
+      const DeleteFunc& del,
+      const ScanFunc& scan)
+  {
+    for (size_t id = 0; id < key_num; ++id) {
+      ASSERT_FALSE(insert(id));
+    }
+
+    std::atomic_size_t scanned{0};
+    std::atomic_size_t mismatched{0};
+    std::atomic_bool done{false};
+    auto is_valid = [&](const size_t id, const Payload& val) {
+      return val == MakePayload(id) || (id < key_num && val == MakePayload(id + 2 * key_num));
+    };
+
+    auto writer = [&](const size_t seed) {
+      std::mt19937_64 rand{seed};
+      std::vector<size_t> ids(key_num);
+      std::iota(ids.begin(), ids.end(), 0);
+      for (size_t round = 0; round < 3; ++round) {
+        std::shuffle(ids.begin(), ids.end(), rand);
+        for (const auto id : ids) {
+          update(id, ((seed + round) % 2 == 0) ? id : id + 2 * key_num);
+          if (round % 2 == 0) {
+            insert(id + key_num);
+          } else {
+            del(id + key_num);
+          }
+        }
+      }
+    };
+    auto scanner = [&](const size_t seed) {
+      std::mt19937_64 rand{seed};
+      std::uniform_int_distribution<size_t> dist{0, key_num - 1};
+      for (size_t i = 0; i == 0 || !done.load(std::memory_order_acquire); ++i) {
+        // alternate full scans and range scans in both directions
+        const auto forward = i % 2 == 0;
+        std::optional<size_t> begin{};
+        std::optional<size_t> end{};
+        size_t lo_rank = 0;
+        size_t hi_rank = ranks.size();
+        if (i % 4 >= 2) {
+          auto lo = dist(rand);
+          auto hi = dist(rand);
+          if (ranks[lo] > ranks[hi]) {
+            std::swap(lo, hi);
+          }
+          begin = lo;
+          end = hi;
+          lo_rank = ranks[lo];
+          hi_rank = ranks[hi];
+        }
+
+        size_t expected = 0;
+        for (size_t id = 0; id < key_num; ++id) {
+          expected += (ranks[id] >= lo_rank && ranks[id] <= hi_rank) ? 1 : 0;
+        }
+        size_t found = 0;
+        std::optional<size_t> prev{};
+        for (const auto& [id, val] : scan(forward, begin, end)) {
+          const auto in_order = !prev
+                                || (forward ? ranks[*prev] < ranks[id]  //
+                                            : ranks[*prev] > ranks[id]);
+          const auto in_range = ranks[id] >= lo_rank && ranks[id] <= hi_rank;
+          if (!in_order || !in_range || !is_valid(id, val)) {
+            mismatched.fetch_add(1, std::memory_order_relaxed);
+          }
+          found += (id < key_num) ? 1 : 0;
+          prev = id;
+        }
+        if (found != expected) {
+          mismatched.fetch_add(1, std::memory_order_relaxed);
+        }
+        scanned.fetch_add(1, std::memory_order_relaxed);
+      }
+    };
+
+    std::vector<std::thread> scanners{};
+    for (size_t i = 0; i < kReaderNum; ++i) {
+      scanners.emplace_back(scanner, i);
+    }
+    std::vector<std::thread> writers{};
+    for (size_t i = 0; i < kWriterNum; ++i) {
+      writers.emplace_back(writer, kReaderNum + i);
+    }
+    for (auto& t : writers) {
+      t.join();
+    }
+    done.store(true, std::memory_order_release);
+    for (auto& t : scanners) {
+      t.join();
+    }
+
+    EXPECT_EQ(mismatched.load(), 0);
+    EXPECT_GT(scanned.load(), 0);
+  }
 };
 
 /*############################################################################*
@@ -866,6 +1144,9 @@ TYPED_TEST(ArtFixture, DeletingPrefixKeysRemovesEmptyNodesAndKeepsOthers)
     EXPECT_FALSE(TestFixture::Read(index, short_key));
     EXPECT_FALSE(TestFixture::Read(index, long_key));
     EXPECT_EQ(TestFixture::Read(index, other_key), TestFixture::MakePayload(0));
+    const auto& records = TestFixture::ScanAll(index);
+    ASSERT_EQ(records.size(), 1);
+    EXPECT_EQ(records.front().first, other_key);
 
     // the empty nodes have been removed (the root keeps a deleted record)
     EXPECT_EQ(index.MemoryUsage().second, expected.MemoryUsage().second);
@@ -891,6 +1172,8 @@ TYPED_TEST(ArtFixture, InsertAfterDeletingAllPrefixKeysSucceeds)
   for (size_t len = 1; len <= kMaxLen; ++len) {
     EXPECT_FALSE(TestFixture::Read(index, TestFixture::MakeKey(len)));
   }
+  EXPECT_TRUE(TestFixture::ScanAll(index).empty());
+  EXPECT_TRUE(TestFixture::ScanAllBackward(index).empty());
   EXPECT_EQ(index.MemoryUsage().second, empty_usage.second);  // only the root remains
 
   auto key = TestFixture::MakeKey(kMaxLen);
@@ -969,6 +1252,38 @@ TYPED_TEST(ArtFixture, UpsertReturnsWhetherKeysExist)
   EXPECT_FALSE(TestFixture::Upsert(index, short_key, 6));
   EXPECT_EQ(TestFixture::Read(index, long_key), TestFixture::MakePayload(5));
   EXPECT_EQ(TestFixture::Read(index, short_key), TestFixture::MakePayload(6));
+}
+
+TYPED_TEST(ArtFixture, ScanReturnsPrefixKeysInOrder)
+{
+  constexpr size_t kMaxLen = 20;
+  constexpr size_t kMidLen = 10;
+  typename TestFixture::VarIndex index{};
+  std::map<std::string, uint64_t> expected{};
+  for (size_t len = kMaxLen; len > 0; --len) {
+    auto key = TestFixture::MakeKey(len);
+    TestFixture::Write(index, key, len);
+    expected.emplace(key, len);
+  }
+  EXPECT_EQ(TestFixture::ScanAll(index), TestFixture::ToRecords(expected));
+
+  // scan with boundary keys
+  auto mid_key = TestFixture::MakeKey(kMidLen);
+  auto&& records = TestFixture::ScanAll(index, TestFixture::ToScanKey(mid_key, true));
+  ASSERT_EQ(records.size(), kMaxLen - kMidLen + 1);
+  EXPECT_EQ(records.front().first, mid_key);
+
+  records = TestFixture::ScanAll(index, TestFixture::ToScanKey(mid_key, false));
+  ASSERT_EQ(records.size(), kMaxLen - kMidLen);
+  EXPECT_EQ(records.front().first.size(), kMidLen + 1);
+
+  records = TestFixture::ScanAll(index, std::nullopt, TestFixture::ToScanKey(mid_key, true));
+  ASSERT_EQ(records.size(), kMidLen);
+  EXPECT_EQ(records.back().first, mid_key);
+
+  records = TestFixture::ScanAll(index, std::nullopt, TestFixture::ToScanKey(mid_key, false));
+  ASSERT_EQ(records.size(), kMidLen - 1);
+  EXPECT_EQ(records.back().first.size(), kMidLen - 1);
 }
 
 /*############################################################################*
@@ -1088,6 +1403,7 @@ TYPED_TEST(ArtFixture, InsertAfterDeletingAllRecordsSucceeds)
     }
   }
   EXPECT_EQ(index.MemoryUsage(), empty_usage);  // only the empty root remains
+  EXPECT_TRUE(TestFixture::ScanAll(index).empty());
 
   // insert the records again
   for (uint64_t key = 0; key < kRecNum; ++key) {
@@ -1173,6 +1489,10 @@ TYPED_TEST(ArtFixture, KeysBranchingAroundMaxPrefixLengthAreDistinguished)
     EXPECT_EQ(TestFixture::Read(index, key_b), TestFixture::MakePayload(2))
         << "common length: " << common_len;
     EXPECT_FALSE(TestFixture::Read(index, key_c)) << "common length: " << common_len;
+    const auto& records = TestFixture::ScanAll(index);
+    ASSERT_EQ(records.size(), 2) << "common length: " << common_len;
+    EXPECT_EQ(records.front().first, key_a);
+    EXPECT_EQ(records.back().first, key_b);
   }
 }
 
@@ -1206,6 +1526,134 @@ TYPED_TEST(ArtFixture, KeysSplittingCompressedPrefixesAreDistinguished)
     EXPECT_EQ(TestFixture::Read(index, key), TestFixture::MakePayload(val));
   }
   EXPECT_FALSE(TestFixture::Read(index, base + "m"));
+  EXPECT_EQ(TestFixture::ScanAll(index), TestFixture::ToRecords(expected));
+}
+
+/*############################################################################*
+ * Test definitions: partial keys of 0x00 and 0xFF
+ *############################################################################*/
+
+TYPED_TEST(ArtFixture, ScanWithBoundaryPartialKeysInEachNodeType)
+{
+  for (const auto cap : kNodeCapacities) {
+    typename TestFixture::FixIndex index{};
+    const auto& keys = TestFixture::MakePartialKeys(cap);
+    const auto next_key = kMaxPartialKey + 1;  // a key in another node
+    for (const auto key : keys) {
+      index.Write(key, TestFixture::MakePayload(key));
+    }
+    index.Write(next_key, TestFixture::MakePayload(next_key));
+
+    // open/closed begin keys with 0xFF
+    auto&& records = TestFixture::ScanAll(index, TestFixture::ToScanKey(kMaxPartialKey, false));
+    ASSERT_EQ(records.size(), 1) << "cap: " << cap;
+    EXPECT_EQ(records.front().first, next_key);
+    records = TestFixture::ScanAll(index, TestFixture::ToScanKey(kMaxPartialKey, true));
+    ASSERT_EQ(records.size(), 2) << "cap: " << cap;
+    EXPECT_EQ(records.front().first, kMaxPartialKey);
+
+    // open/closed begin keys with 0x00
+    records = TestFixture::ScanAll(index, TestFixture::ToScanKey(0, false));
+    ASSERT_EQ(records.size(), cap) << "cap: " << cap;
+    EXPECT_EQ(records.front().first, keys[1]);
+    records = TestFixture::ScanAll(index, TestFixture::ToScanKey(0, true));
+    ASSERT_EQ(records.size(), cap + 1) << "cap: " << cap;
+
+    // open/closed end keys with 0x00 and 0xFF
+    records = TestFixture::ScanAll(index, std::nullopt, TestFixture::ToScanKey(0, false));
+    EXPECT_TRUE(records.empty()) << "cap: " << cap;
+    records = TestFixture::ScanAll(index, std::nullopt, TestFixture::ToScanKey(0, true));
+    ASSERT_EQ(records.size(), 1) << "cap: " << cap;
+    records =
+        TestFixture::ScanAll(index, std::nullopt, TestFixture::ToScanKey(kMaxPartialKey, false));
+    ASSERT_EQ(records.size(), cap - 1) << "cap: " << cap;
+    records = TestFixture::ScanAll(index, std::nullopt,  //
+                                   TestFixture::ToScanKey(kMaxPartialKey, true));
+    ASSERT_EQ(records.size(), cap) << "cap: " << cap;
+  }
+}
+
+/*############################################################################*
+ * Test definitions: backward scans
+ *############################################################################*/
+
+TYPED_TEST(ArtFixture, BackwardScansWithPrefixKeysReverseForwardScans)
+{
+  constexpr size_t kLen = 12;
+  typename TestFixture::VarIndex index{};
+  std::vector<std::string> keys{};
+  const auto& base = TestFixture::MakeKey(kLen, 'm');
+  keys.emplace_back(base);
+  for (size_t i = 0; i < kLen; ++i) {
+    for (const auto c : {'l', 'n'}) {
+      auto key = base;
+      key[i] = c;
+      keys.emplace_back(std::move(key));
+    }
+    if (i > 0) {
+      keys.emplace_back(base.substr(0, i));
+    }
+  }
+  for (size_t i = 0; i < keys.size(); ++i) {
+    TestFixture::Write(index, keys[i], i);
+  }
+
+  // check all the combinations of boundary keys
+  auto bounds = keys;
+  bounds.emplace_back("a");  // a key smaller than all the keys
+  bounds.emplace_back("z");  // a key larger than all the keys
+  std::vector<typename TestFixture::VarScanKey> scan_keys = {std::nullopt};
+  for (auto& key : bounds) {
+    scan_keys.emplace_back(TestFixture::ToScanKey(key, true));
+    scan_keys.emplace_back(TestFixture::ToScanKey(key, false));
+  }
+  for (const auto& begin_key : scan_keys) {
+    for (const auto& end_key : scan_keys) {
+      TestFixture::VerifyBackwardScan(index, begin_key, end_key);
+    }
+  }
+}
+
+TYPED_TEST(ArtFixture, BackwardScansWithBoundaryPartialKeysReverseForwardScans)
+{
+  for (const auto cap : kNodeCapacities) {
+    typename TestFixture::FixIndex index{};
+    const auto& keys = TestFixture::MakePartialKeys(cap);
+    const auto next_key = kMaxPartialKey + 1;  // a key in another node
+    for (const auto key : keys) {
+      index.Write(key, TestFixture::MakePayload(key));
+    }
+    index.Write(next_key, TestFixture::MakePayload(next_key));
+
+    std::vector<typename TestFixture::FixScanKey> scan_keys = {std::nullopt};
+    for (const uint64_t key :
+         {0UL, 1UL, keys[1], kMaxPartialKey - 1, kMaxPartialKey, next_key, next_key + 1}) {
+      scan_keys.emplace_back(TestFixture::ToScanKey(key, true));
+      scan_keys.emplace_back(TestFixture::ToScanKey(key, false));
+    }
+    for (const auto& begin_key : scan_keys) {
+      for (const auto& end_key : scan_keys) {
+        TestFixture::VerifyBackwardScan(index, begin_key, end_key);
+      }
+    }
+  }
+}
+
+TYPED_TEST(ArtFixture, BackwardScansSkipDeletedRecords)
+{
+  typename TestFixture::FixIndex index{};
+  for (uint64_t key = 0; key < kRecNum; ++key) {
+    index.Write(key, TestFixture::MakePayload(key));
+  }
+  for (uint64_t key = 0; key < kRecNum; key += 3) {
+    index.Delete(key);
+  }
+  TestFixture::VerifyBackwardScan(index, typename TestFixture::FixScanKey{},
+                                  typename TestFixture::FixScanKey{});
+
+  // an empty index returns no records
+  typename TestFixture::FixIndex empty_index{};
+  EXPECT_TRUE(TestFixture::ScanAllBackward(empty_index).empty());
 }
 
 /*############################################################################*
@@ -1239,6 +1687,13 @@ TYPED_TEST(ArtFixture, BulkloadedFixedKeysBehaveAsInsertedOnes)
       for (const auto key : keys) {
         ASSERT_EQ(index.Read(key), TestFixture::MakePayload(key));
       }
+      typename TestFixture::FixRecords expected{};
+      for (const auto key : keys) {
+        expected.emplace_back(key, TestFixture::MakePayload(key));
+      }
+      ASSERT_EQ(TestFixture::ScanAll(index), expected);
+      std::reverse(expected.begin(), expected.end());
+      ASSERT_EQ(TestFixture::ScanAllBackward(index), expected);
 
       // the bulkloaded tree can be modified as usual
       for (const auto key : keys) {
@@ -1287,6 +1742,7 @@ TYPED_TEST(ArtFixture, BulkloadedPrefixKeysBehaveAsInsertedOnes)
     for (const auto& [key, val] : expected) {
       ASSERT_EQ(TestFixture::Read(index, key), TestFixture::MakePayload(val));
     }
+    ASSERT_EQ(TestFixture::ScanAll(index), TestFixture::ToRecords(expected));
 
     // insert a key that splits compressed prefixes
     auto split_key = base.substr(0, 3) + "x";
@@ -1311,12 +1767,14 @@ TYPED_TEST(ArtFixture, InvalidBulkloadThrowsExceptions)
   const std::vector<Entry> duplicated = {{1, payload}, {1, payload}};
   EXPECT_THROW(index.Bulkload(duplicated), std::invalid_argument);
   EXPECT_EQ(index.MemoryUsage(), empty_usage);
+  EXPECT_TRUE(TestFixture::ScanAll(index).empty());
 
   // the index must be empty
   const std::vector<Entry> entries = {{1, payload}, {2, payload}};
   index.Bulkload(entries);
   EXPECT_EQ(index.Read(1), payload);
   EXPECT_EQ(index.Read(2), payload);
+  EXPECT_EQ(TestFixture::ScanAll(index).size(), entries.size());
   EXPECT_THROW(index.Bulkload(entries), std::logic_error);
 }
 
@@ -1511,6 +1969,90 @@ TYPED_TEST(ArtFixture, ConcurrentUpsertsOfPrefixKeysAreConsistent)
       [&](const size_t id) { return TestFixture::Read(index, keys[id]); });
 }
 
+TYPED_TEST(ArtFixture, ConcurrentScansOfRandomKeysAreConsistent)
+{
+  // random keys cause node expansion, shrinking, and removal during scans
+  typename TestFixture::FixIndex index{};
+  std::vector<uint64_t> keys(2 * kConcurrentKeyNum);
+  std::generate(keys.begin(), keys.end(), std::mt19937_64{0});
+  std::map<uint64_t, size_t> ids{};
+  for (size_t id = 0; id < keys.size(); ++id) {
+    ids.emplace(keys[id], id);
+  }
+  std::vector<size_t> ranks(keys.size());
+  size_t rank = 0;
+  for (const auto& [key, id] : ids) {
+    ranks[id] = rank++;
+  }
+
+  TestFixture::VerifyConcurrentScans(
+      kConcurrentKeyNum, ranks,
+      [&](const size_t id) {
+        return index.Insert(keys[id], TestFixture::MakePayload(id), sizeof(uint64_t));
+      },
+      [&](const size_t id, const uint64_t val) {
+        return index.Update(keys[id], TestFixture::MakePayload(val), sizeof(uint64_t));
+      },
+      [&](const size_t id) { return index.Delete(keys[id], sizeof(uint64_t)); },
+      [&](const bool forward, const std::optional<size_t> begin, const std::optional<size_t> end) {
+        typename TestFixture::FixScanKey begin_key{};
+        typename TestFixture::FixScanKey end_key{};
+        if (begin) {
+          begin_key = TestFixture::ToScanKey(keys[*begin], kClosed);
+          end_key = TestFixture::ToScanKey(keys[*end], kClosed);
+        }
+        const auto& records = forward ? TestFixture::ScanAll(index, begin_key, end_key)
+                                      : TestFixture::ScanAllBackward(index, begin_key, end_key);
+        std::vector<std::pair<size_t, TypeParam>> results{};
+        for (const auto& [key, val] : records) {
+          results.emplace_back(ids.at(key), val);
+        }
+        return results;
+      });
+}
+
+TYPED_TEST(ArtFixture, ConcurrentScansOfPrefixKeysAreConsistent)
+{
+  // decimal keys modify payloads in headers and remove nodes during scans
+  typename TestFixture::VarIndex index{};
+  std::vector<std::string> keys{};
+  keys.reserve(2 * kConcurrentKeyNum);
+  std::map<std::string, size_t> ids{};
+  for (size_t id = 0; id < 2 * kConcurrentKeyNum; ++id) {
+    ids.emplace(keys.emplace_back(std::to_string(id)), id);
+  }
+  std::vector<size_t> ranks(keys.size());
+  size_t rank = 0;
+  for (const auto& [key, id] : ids) {
+    ranks[id] = rank++;
+  }
+
+  TestFixture::VerifyConcurrentScans(
+      kConcurrentKeyNum, ranks,
+      [&](const size_t id) { return TestFixture::Insert(index, keys[id], id); },
+      [&](const size_t id, const uint64_t val) {
+        return TestFixture::Update(index, keys[id], val);
+      },
+      [&](const size_t id) { return TestFixture::Delete(index, keys[id]); },
+      [&](const bool forward, const std::optional<size_t> begin, const std::optional<size_t> end) {
+        typename TestFixture::VarScanKey begin_key{};
+        typename TestFixture::VarScanKey end_key{};
+        auto begin_str = begin ? keys[*begin] : std::string{};
+        auto end_str = end ? keys[*end] : std::string{};
+        if (begin) {
+          begin_key = TestFixture::ToScanKey(begin_str, kClosed);
+          end_key = TestFixture::ToScanKey(end_str, kClosed);
+        }
+        const auto& records = forward ? TestFixture::ScanAll(index, begin_key, end_key)
+                                      : TestFixture::ScanAllBackward(index, begin_key, end_key);
+        std::vector<std::pair<size_t, TypeParam>> results{};
+        for (const auto& [key, val] : records) {
+          results.emplace_back(ids.at(key), val);
+        }
+        return results;
+      });
+}
+
 TEST(ArtConcurrencyTest, ConcurrentWritesWithMergersAreAtomic)
 {
   // the first write of each key inserts a record, and the others merge payloads
@@ -1581,6 +2123,13 @@ TYPED_TEST(ArtFixture, AllSingleByteKeysCanBeInserted)
     EXPECT_EQ(TestFixture::Read(index, std::string(1, static_cast<char>(b))),
               TestFixture::MakePayload(b));
   }
+
+  // single-byte keys are sorted as unsigned bytes
+  std::map<std::string, uint64_t> expected{};
+  for (int64_t b = 0; b <= static_cast<int64_t>(kMaxPartialKey); ++b) {
+    expected.emplace(std::string(1, static_cast<char>(b)), b);
+  }
+  EXPECT_EQ(TestFixture::ScanAll(index), TestFixture::ToRecords(expected));
 }
 
 TYPED_TEST(ArtFixture, MaxLengthKeysCanBeInserted)
@@ -1598,6 +2147,7 @@ TYPED_TEST(ArtFixture, MaxLengthKeysCanBeInserted)
   for (const auto& [key, val] : expected) {
     EXPECT_EQ(TestFixture::Read(index, key), TestFixture::MakePayload(val));
   }
+  EXPECT_EQ(TestFixture::ScanAll(index), TestFixture::ToRecords(expected));
 }
 
 TYPED_TEST(ArtFixture, InvalidKeyLengthsThrowExceptions)
@@ -1800,6 +2350,44 @@ TEST_F(VarPayloadFixture, PayloadsInHeadersReturnCorrectLengths)
   EXPECT_FALSE(index_.Insert(key.data(), key.size(), payload.data(), payload.size(), &old));
   ASSERT_EQ(old.len, 1);
   EXPECT_EQ(Read(key), MakePayload(1, 1));
+}
+
+TEST_F(VarPayloadFixture, ScansReturnPayloadsInHeadersWithCorrectLengths)
+{
+  constexpr size_t kMaxLen = 20;
+  for (size_t len = kMaxLen; len > 0; --len) {
+    EXPECT_TRUE(Insert(std::string(len, 'a'), MakePayload(len, len)));
+  }
+
+  size_t len = 1;
+  for (auto&& iter = index_.Scan(); iter; ++iter, ++len) {
+    EXPECT_EQ(iter.GetKeyLength(), len);
+    ASSERT_EQ(iter.GetPayloadLength(), len);
+    const auto& expected = MakePayload(len, len);
+    EXPECT_EQ(std::memcmp(iter.GetPayload(), expected.data(), len), 0);
+  }
+  EXPECT_EQ(len, kMaxLen + 1);
+}
+
+TEST_F(VarPayloadFixture, IteratorsRetainCopiedPayloads)
+{
+  constexpr size_t kOldLen = 4;
+  constexpr size_t kNewLen = 16;
+  std::string key = "key";
+  EXPECT_TRUE(Insert(key, MakePayload(kOldLen, 0)));
+
+  auto&& iter = index_.Scan();
+  ASSERT_TRUE(iter);
+
+  // the payload block is reallocated, but the iterator retains its copy (note
+  // that a thread holding an iterator cannot call the other APIs)
+  auto payload = MakePayload(kNewLen, 1);
+  std::thread{[&]() {
+    index_.Write(key.data(), key.size(), payload.data(), payload.size());
+  }}.join();
+  const auto& expected = MakePayload(kOldLen, 0);
+  ASSERT_EQ(iter.GetPayloadLength(), kOldLen);
+  EXPECT_EQ(std::memcmp(iter.GetPayload(), expected.data(), kOldLen), 0);
 }
 
 TEST_F(VarPayloadFixture, DeleteReturnsPayloadsWithCorrectLengths)

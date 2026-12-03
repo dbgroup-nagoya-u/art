@@ -543,6 +543,20 @@ class NodeHeader
       -> NodeHeader*;
 
   /**
+   * @brief Create a copy of this node with a shorter prefix.
+   *
+   * Since a published node never changes its prefix (i.e., the snapshots of
+   * its parent remain consistent with it), splitting a prefix requires a copy
+   * of the node. The copy has the same live records and header payload.
+   *
+   * @param reduce_len The length of the prefix to be removed from the front.
+   * @return A copied node.
+   */
+  auto CopyWithShorterPrefix(  //
+      size_t reduce_len)       //
+      -> NodeHeader*;
+
+  /**
    * @brief Shrink this node to a smaller capacity.
    *
    * @retval A shrunk node.
@@ -731,9 +745,9 @@ class NodeHeader
     /**
      * @brief Overwrite the payload in this word.
      *
-     * Fixed-length payloads reuse an allocated block, and variable-length ones
-     * are reallocated because their lengths may change (the old blocks are
-     * passed to GC).
+     * Non-inlined payloads are stored into newly allocated blocks, and the old
+     * blocks are passed to GC (i.e., blocks are immutable once published, so
+     * readers can copy payloads without verifying node versions).
      *
      * @tparam GC A garbage collector class.
      * @param gc A garbage collector.
@@ -749,12 +763,10 @@ class NodeHeader
     {
       if constexpr (kIsInline) {
         InitPayload(gc, payload, pay_len);
-      } else if constexpr (kIsVarLen) {
+      } else {
         auto old = *this;
         InitPayload(gc, payload, pay_len);
         old.Retire(gc);
-      } else {
-        std::memcpy(GetBlock(), payload, sizeof(Payload));
       }
     }
 
