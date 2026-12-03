@@ -2292,7 +2292,10 @@ class Art
       p_key_pos = p_offset + parent->GetPrefixLength();
     }
     auto x_grd = grd.TryLockX(kInsDelMask);
-    if (!x_grd) return false;
+    if (!x_grd) {
+      p_x_grd.ResetVersion();  // the parent node has not been modified
+      return false;
+    }
 
     // create an expanded node with a new record before publishing it
     auto* new_node = node->Expand();
@@ -2362,7 +2365,13 @@ class Art
     std::vector<XGuard> x_grds{};
     x_grds.reserve(last - top + 1);
     for (auto i = top; i <= last; ++i) {
-      if (!x_grds.emplace_back(std::get<2>(stack[i]).TryLockX(kInsDelMask))) return false;
+      if (!x_grds.emplace_back(std::get<2>(stack[i]).TryLockX(kInsDelMask))) {
+        // the locked ancestors have not been modified
+        for (auto& x_grd : x_grds) {
+          x_grd.ResetVersion();
+        }
+        return false;
+      }
     }
 
     // delete the payload
@@ -2464,7 +2473,10 @@ class Art
     if (!p_x_grd) return false;
     auto& [node, node_offset, grd, ver] = stack.back();
     auto x_grd = grd.TryLockX(kInsDelMask);
-    if (!x_grd) return false;
+    if (!x_grd) {
+      p_x_grd.ResetVersion();  // the parent node has not been modified
+      return false;
+    }
 
     // create a new inner node with a partial-prefix key and a payload record
     auto offset = node_offset;
