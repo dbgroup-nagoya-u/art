@@ -121,6 +121,22 @@ constexpr size_t kReaderNum = 4;
 /// @brief The number of keys for testing concurrency control.
 constexpr size_t kConcurrentKeyNum = 20000;
 
+#if defined(__SANITIZE_THREAD__)  // GCC
+#define DBGROUP_ART_TEST_TSAN
+#elif defined(__has_feature)  // Clang
+#if __has_feature(thread_sanitizer)
+#define DBGROUP_ART_TEST_TSAN
+#endif
+#endif
+
+/// @brief The number of rounds in stress tests (reduced under ThreadSanitizer
+/// because it slows down the tests by two orders of magnitude).
+#ifdef DBGROUP_ART_TEST_TSAN
+constexpr size_t kStressRoundNum = 2000;
+#else
+constexpr size_t kStressRoundNum = 20000;
+#endif
+
 /// @brief A payload whose most significant bit is set.
 constexpr uint64_t kMSBValue = 1UL << 63UL;
 
@@ -2089,7 +2105,6 @@ TYPED_TEST(ArtFixture, ConcurrentScansDuringNodeReplacementsOnAllLevelsAreConsis
   // writers repeatedly expand and shrink the nodes on every level (including
   // the root), so scans often find all the nodes of their snapshots removed
   constexpr uint64_t kFanOut = 4;
-  constexpr size_t kRoundNum = 20000;
   static_assert(kWriterNum <= kFanOut);
   typename TestFixture::FixIndex index{};
   auto make_key = [](const uint64_t b0, const uint64_t b1, const uint64_t b2, const uint64_t b7) {
@@ -2119,7 +2134,7 @@ TYPED_TEST(ArtFixture, ConcurrentScansDuringNodeReplacementsOnAllLevelsAreConsis
       index.Insert(key, TestFixture::MakePayload(key), sizeof(uint64_t));
       index.Delete(key, sizeof(uint64_t));
     };
-    for (size_t i = 0; i < kRoundNum; ++i) {
+    for (size_t i = 0; i < kStressRoundNum; ++i) {
       // the fifth child expands a Node4 into a Node16 and its deletion shrinks
       // the node again, so each round replaces the nodes on a random path
       const auto b1 = dist(rand);
