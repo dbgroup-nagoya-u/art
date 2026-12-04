@@ -827,7 +827,7 @@ class Art
      */
     void
     SetEndKey(  //
-        const ScanKey& end_key)
+        const ScanKey& end_key) noexcept
     {
       if (!end_key) return;
 
@@ -1250,9 +1250,9 @@ class Art
      * key).
      */
     [[nodiscard]]
-    auto
-    CompareWithEndKey(              //
-        const size_t offset) const  //
+    constexpr auto
+    CompareWithEndKey(                       //
+        const size_t offset) const noexcept  //
         -> int
     {
       if (offset >= static_cast<size_t>(end_key_len_)) return 1;  // longer than the end key
@@ -1332,7 +1332,7 @@ class Art
      *
      */
     void
-    StopIfBeyondEndKey()
+    StopIfBeyondEndKey() noexcept
     {
       if (stack_.empty() || end_key_len_ == 0) return;
 
@@ -1366,7 +1366,7 @@ class Art
      * parent node.
      */
     void
-    LoadPosition()
+    LoadPosition() noexcept
     {
       const auto& iter = stack_.back().iter;
       const auto* node = iter.GetNode();
@@ -1391,7 +1391,7 @@ class Art
      */
     void
     GetRecordFrom(  //
-        const NodeIter& iter)
+        const NodeIter& iter) noexcept
     {
       if (iter.IsEnd()) {
         record_ = Record{};
@@ -1427,7 +1427,7 @@ class Art
      * the payloads in snapshots can be copied without verification.
      */
     void
-    FetchPayload()
+    FetchPayload() noexcept
     {
       if (stack_.empty()) return;
       pay_len_ = record_.CopyPayload(&(payload_[0]));
@@ -1779,7 +1779,7 @@ class Art
    */
   static void
   DeleteTree(  //
-      Node* node)
+      Node* node) noexcept
   {
     TraverseAllNodes(node, 0, [](Node* n, size_t /*depth*/) {
       n->Visit([](auto* actual) {
@@ -1905,7 +1905,7 @@ class Art
    */
   static void
   RewindStack(  //
-      Stack& stack)
+      Stack& stack) noexcept
   {
     if (!stack.empty() && !std::get<0>(stack.back())) {
       stack.pop_back();  // remove a dummy element
@@ -2129,7 +2129,7 @@ class Art
   static auto
   CopyPayload(  //
       const Record& record,
-      PayloadBuf* const out)  //
+      PayloadBuf* const out) noexcept  //
       -> bool
   {
     if (!record.HasPayload()) return false;

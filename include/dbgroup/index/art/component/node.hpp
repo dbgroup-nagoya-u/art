@@ -66,7 +66,7 @@ NodeHeader<Payload, Lock>::Visit(  //
 template <class Payload, class Lock>
 auto
 NodeHeader<Payload, Lock>::SearchRecord(  //
-    const uint8_t part_key)               //
+    const uint8_t part_key) noexcept      //
     -> RecordRef
 {
   return Visit([&](auto* n) { return n->SearchRecord(part_key); });
@@ -77,7 +77,7 @@ template <class T>
 void
 NodeHeader<Payload, Lock>::InsertRecord(  //
     const uint8_t key,
-    const T& payload)
+    const T& payload) noexcept
 {
   Visit([&](auto* n) { n->InsertRecord(key, payload); });
 }
@@ -86,7 +86,7 @@ template <class Payload, class Lock>
 void
 NodeHeader<Payload, Lock>::UpdateChild(  //
     const uint8_t key,
-    NodeHeader* child)
+    NodeHeader* child) noexcept
 {
   Visit([&](auto* n) { n->UpdateChild(key, child); });
 }
@@ -124,7 +124,7 @@ NodeHeader<Payload, Lock>::CopyWithShorterPrefix(  //
 template <class Payload, class Lock>
 void
 NodeHeader<Payload, Lock>::Delete(  //
-    NodeHeader* node)
+    NodeHeader* node) noexcept
 {
   node->Visit([](auto* n) { delete n; });
 }
@@ -167,7 +167,7 @@ class NodeIterator
    * @param node A node to be scanned.
    */
   explicit NodeIterator(  //
-      Node* node)
+      Node* node) noexcept
       : node_{node}
   {
     node_->Visit([&](auto* n) { Construct(n, n); });
@@ -181,7 +181,7 @@ class NodeIterator
    */
   NodeIterator(  //
       Node* node,
-      const size_t pos)
+      const size_t pos) noexcept
       : node_{node}
   {
     node_->Visit([&](auto* n) { Construct(n, n, pos); });
@@ -197,7 +197,7 @@ class NodeIterator
   NodeIterator(  //
       Node* node,
       const uint8_t part_key,
-      const bool closed)
+      const bool closed) noexcept
       : node_{node}
   {
     node_->Visit([&](auto* n) { Construct(n, n, part_key, closed); });
@@ -240,7 +240,7 @@ class NodeIterator
    * @return A forward iterator.
    */
   auto
-  operator++()  //
+  operator++() noexcept  //
       -> NodeIterator&
   {
     node_->Visit([&](auto* n) { ++GetIter(n); });
@@ -252,7 +252,7 @@ class NodeIterator
    * @note If there is no previous record, this iterator indicates a header.
    */
   auto
-  operator--()  //
+  operator--() noexcept  //
       -> NodeIterator&
   {
     node_->Visit([&](auto* n) { --GetIter(n); });
@@ -264,7 +264,7 @@ class NodeIterator
    * @retval 2nd: A copy of a corresponding record.
    */
   auto
-  operator*() const  //
+  operator*() const noexcept  //
       -> std::pair<uint8_t, Record>
   {
     return node_->Visit([&](auto* n) { return *GetIter(n); });
@@ -279,7 +279,7 @@ class NodeIterator
    */
   [[nodiscard]]
   constexpr auto
-  GetNode() const  //
+  GetNode() const noexcept  //
       -> Node*
   {
     return node_;
@@ -291,7 +291,7 @@ class NodeIterator
    */
   [[nodiscard]]
   auto
-  IsEmpty() const  //
+  IsEmpty() const noexcept  //
       -> bool
   {
     return node_->Visit([&](auto* n) { return GetIter(n).IsEmpty(); });
@@ -303,7 +303,7 @@ class NodeIterator
    */
   [[nodiscard]]
   auto
-  IsEnd() const  //
+  IsEnd() const noexcept  //
       -> bool
   {
     return node_->Visit([&](auto* n) { return GetIter(n).IsEnd(); });
@@ -338,7 +338,7 @@ class NodeIterator
   void
   Construct(  //
       [[maybe_unused]] const Node* node,
-      Args&&... args)
+      Args&&... args) noexcept
   {
     ::new (static_cast<void*>(buf_)) typename Node::Iterator{std::forward<Args>(args)...};
   }
@@ -350,8 +350,8 @@ class NodeIterator
    */
   template <class Node>
   auto
-  GetIter(                                //
-      [[maybe_unused]] const Node* node)  //
+  GetIter(                                         //
+      [[maybe_unused]] const Node* node) noexcept  //
       -> typename Node::Iterator&
   {
     return *std::launder(reinterpret_cast<typename Node::Iterator*>(buf_));
@@ -364,8 +364,8 @@ class NodeIterator
    */
   template <class Node>
   auto
-  GetIter(                                      //
-      [[maybe_unused]] const Node* node) const  //
+  GetIter(                                               //
+      [[maybe_unused]] const Node* node) const noexcept  //
       -> const typename Node::Iterator&
   {
     return *std::launder(reinterpret_cast<const typename Node::Iterator*>(buf_));

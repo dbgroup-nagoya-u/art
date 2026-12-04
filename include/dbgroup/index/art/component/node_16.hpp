@@ -108,7 +108,7 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
   Node16(  //
       const uint8_t* key,
       const size_t offset,
-      const size_t match_len)
+      const size_t match_len) noexcept
       : Node{kNode16, key, offset, match_len}
       , keys_{}
       , containers_{}
@@ -123,7 +123,7 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
    */
   template <class Orig>
   explicit constexpr Node16(  //
-      const Orig* orig_node)
+      const Orig* orig_node) noexcept
       : Node{kNode16, orig_node}
       , keys_{}
       , containers_{}
@@ -184,7 +184,7 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
    */
   [[nodiscard]]
   auto
-  Usage() const  //
+  Usage() const noexcept  //
       -> size_t
   {
     return sizeof(Node) + GetLiveRecordCount() * (sizeof(uint8_t) + sizeof(Container));
@@ -198,8 +198,8 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
    * @retval A null reference otherwise.
    */
   auto
-  SearchRecord(           //
-      const uint8_t key)  //
+  SearchRecord(                    //
+      const uint8_t key) noexcept  //
       -> RecordRef
   {
     const auto pos = SearchPosition(key);
@@ -218,7 +218,7 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
   void
   InsertRecord(  //
       const uint8_t key,
-      const T& payload)
+      const T& payload) noexcept
   {
     assert(HasCapacity());
 
@@ -237,7 +237,7 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
   void
   UpdateChild(  //
       const uint8_t key,
-      Node* child)
+      Node* child) noexcept
   {
     const auto pos = SearchPosition(key);
     GetRecordRef(pos).SetChild(child);
@@ -257,7 +257,7 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
   constexpr auto
   GetIterator(  //
       const uint8_t part_key,
-      const bool closed) const  //
+      const bool closed) const noexcept  //
       -> Iterator
   {
     return Iterator{this, part_key, closed};
@@ -268,7 +268,7 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
    */
   [[nodiscard]]
   constexpr auto
-  GetEmptyIterator() const  //
+  GetEmptyIterator() const noexcept  //
       -> Iterator
   {
     return Iterator{this};
@@ -280,7 +280,7 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
 
   [[nodiscard]]
   constexpr auto
-  begin() const  //
+  begin() const noexcept  //
       -> Iterator
   {
     return Iterator{this, 0};
@@ -288,7 +288,7 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
 
   [[nodiscard]]
   constexpr auto
-  end() const  //
+  end() const noexcept  //
       -> Iterator
   {
     return Iterator{this, GetRecordCount()};
@@ -311,7 +311,7 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
      * @param node A node to be scanned.
      */
     explicit constexpr Iterator(  //
-        const Node16* node)
+        const Node16* node) noexcept
         : node_{node}
         , pos_{-1}
         , end_pos_{static_cast<int64_t>(node_->GetRecordCount())}
@@ -327,7 +327,7 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
      */
     constexpr Iterator(  //
         const Node16* node,
-        const size_t pos)
+        const size_t pos) noexcept
         : node_{node}
         , pos_{std::min(static_cast<int64_t>(pos), static_cast<int64_t>(node->GetRecordCount()))}
         , end_pos_{static_cast<int64_t>(node_->GetRecordCount())}
@@ -349,7 +349,7 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
     constexpr Iterator(  //
         const Node16* node,
         const uint8_t part_key,
-        const bool closed)
+        const bool closed) noexcept
         : node_{node}
         , end_pos_{static_cast<int64_t>(node_->GetRecordCount())}
     {
@@ -386,7 +386,7 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
      * @retval false otherwise.
      */
     constexpr auto
-    operator!=(const Iterator& iter) const  //
+    operator!=(const Iterator& iter) const noexcept  //
         -> bool
     {
       return node_ != iter.node_ || pos_ != iter.pos_;
@@ -396,7 +396,7 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
      * @return A forward iterator.
      */
     constexpr auto
-    operator++()  //
+    operator++() noexcept  //
         -> Iterator&
     {
       for (++pos_; pos_ < end_pos_ && node_->GetRecord(indexes_[pos_].second).IsEmpty(); ++pos_) {
@@ -410,7 +410,7 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
      * @note If there is no previous record, this iterator indicates a header.
      */
     constexpr auto
-    operator--()  //
+    operator--() noexcept  //
         -> Iterator&
     {
       for (--pos_; pos_ >= 0 && node_->GetRecord(indexes_[pos_].second).IsEmpty(); --pos_) {
@@ -424,7 +424,7 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
      * @retval 2nd: A copy of a corresponding record.
      */
     constexpr auto
-    operator*() const  //
+    operator*() const noexcept  //
         -> std::pair<uint8_t, Record>
     {
       const auto [key, idx] = indexes_[pos_];
@@ -441,7 +441,7 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
      */
     [[nodiscard]]
     constexpr auto
-    IsEmpty() const  //
+    IsEmpty() const noexcept  //
         -> bool
     {
       return pos_ < 0;
@@ -454,7 +454,7 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
      */
     [[nodiscard]]
     constexpr auto
-    IsEnd() const  //
+    IsEnd() const noexcept  //
         -> bool
     {
       return pos_ >= end_pos_;
@@ -470,7 +470,7 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
      *
      */
     constexpr void
-    ConstructSortedIndexes()
+    ConstructSortedIndexes() noexcept
     {
       for (int64_t i = 0; i < end_pos_; ++i) {
         indexes_[i] = std::make_pair(node_->keys_[i], i);
@@ -507,8 +507,8 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
    */
   [[nodiscard]]
   auto
-  SearchPosition(              //
-      const uint8_t part_key)  //
+  SearchPosition(                       //
+      const uint8_t part_key) noexcept  //
       -> int64_t
   {
     const auto rec_num = GetRecordCount();
@@ -538,8 +538,8 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
    */
   [[nodiscard]]
   auto
-  GetRecord(                   //
-      const size_t pos) const  //
+  GetRecord(                            //
+      const size_t pos) const noexcept  //
       -> Record
   {
     return Record{containers_[pos]};
@@ -551,8 +551,8 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
    */
   [[nodiscard]]
   auto
-  GetRecordRef(          //
-      const size_t pos)  //
+  GetRecordRef(                   //
+      const size_t pos) noexcept  //
       -> RecordRef
   {
     return RecordRef{&(containers_[pos])};

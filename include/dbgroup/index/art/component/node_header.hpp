@@ -101,7 +101,7 @@ class NodeHeader
    */
   constexpr NodeHeader(  //
       const NodeType type,
-      const NodeHeader* orig_node)
+      const NodeHeader* orig_node) noexcept
       : node_type_{type}
       , is_removed_{0}
       , record_count_{0}
@@ -126,7 +126,7 @@ class NodeHeader
       const NodeType type,
       const uint8_t* key,
       const size_t offset,
-      const size_t match_len)
+      const size_t match_len) noexcept
       : node_type_{type}
       , is_removed_{0}
       , record_count_{0}
@@ -158,7 +158,7 @@ class NodeHeader
    */
   [[nodiscard]]
   constexpr auto
-  HasCapacity() const  //
+  HasCapacity() const noexcept  //
       -> bool
   {
     switch (GetNodeType()) {
@@ -188,7 +188,7 @@ class NodeHeader
   constexpr auto
   CanShrink(  //
       const size_t del_num = 0,
-      const bool del_hdr = false) const  //
+      const bool del_hdr = false) const noexcept  //
       -> bool
   {
     const auto rec_num = GetLiveRecordCount() - del_num;
@@ -210,7 +210,7 @@ class NodeHeader
    */
   [[nodiscard]]
   constexpr auto
-  GetNodeType() const  //
+  GetNodeType() const noexcept  //
       -> NodeType
   {
     return static_cast<NodeType>(node_type_);
@@ -221,7 +221,7 @@ class NodeHeader
    */
   [[nodiscard]]
   constexpr auto
-  GetRecordCount() const  //
+  GetRecordCount() const noexcept  //
       -> size_t
   {
     return record_count_;
@@ -233,7 +233,7 @@ class NodeHeader
    */
   [[nodiscard]]
   constexpr auto
-  IsRemoved() const  //
+  IsRemoved() const noexcept  //
       -> bool
   {
     return is_removed_ != 0;
@@ -244,7 +244,7 @@ class NodeHeader
    */
   [[nodiscard]]
   constexpr auto
-  GetLiveRecordCount() const  //
+  GetLiveRecordCount() const noexcept  //
       -> size_t
   {
     return record_count_ - deleted_count_;
@@ -255,7 +255,7 @@ class NodeHeader
    */
   [[nodiscard]]
   constexpr auto
-  GetLevel() const  //
+  GetLevel() const noexcept  //
       -> size_t
   {
     return level_;
@@ -266,7 +266,7 @@ class NodeHeader
    */
   [[nodiscard]]
   constexpr auto
-  GetPrefixLength() const  //
+  GetPrefixLength() const noexcept  //
       -> size_t
   {
     return prefix_.length;
@@ -278,8 +278,8 @@ class NodeHeader
    */
   [[nodiscard]]
   constexpr auto
-  GetPrefixAt(                 //
-      const size_t pos) const  //
+  GetPrefixAt(                          //
+      const size_t pos) const noexcept  //
       -> uint8_t
   {
     return prefix_.key[pos];
@@ -290,7 +290,7 @@ class NodeHeader
    */
   [[nodiscard]]
   constexpr auto
-  GetRecord() const  //
+  GetRecord() const noexcept  //
       -> Record
   {
     return Record{payload_};
@@ -301,7 +301,7 @@ class NodeHeader
    */
   [[nodiscard]]
   constexpr auto
-  GetPayloadRef()  //
+  GetPayloadRef() noexcept  //
       -> RecordRef
   {
     return RecordRef{&payload_};
@@ -329,7 +329,7 @@ class NodeHeader
    *
    */
   constexpr void
-  SetRemoved()
+  SetRemoved() noexcept
   {
     is_removed_ = 1;
   }
@@ -345,7 +345,7 @@ class NodeHeader
    */
   constexpr void
   AddDeletedCount(  //
-      const int64_t diff)
+      const int64_t diff) noexcept
   {
     if (GetNodeType() == kNode256) {
       record_count_ -= diff;
@@ -361,7 +361,7 @@ class NodeHeader
    */
   void
   ReducePrefix(  //
-      const size_t reduce_len)
+      const size_t reduce_len) noexcept
   {
     prefix_.length -= reduce_len;
     std::memmove(&(prefix_.key[0]), &(prefix_.key[reduce_len]), prefix_.length);
@@ -374,9 +374,9 @@ class NodeHeader
    *
    * @param node A node whose header payload is moved.
    */
-  void
+  constexpr void
   MovePayloadFrom(  //
-      NodeHeader* node)
+      NodeHeader* node) noexcept
   {
     payload_ = node->payload_;
     node->payload_.Clear();
@@ -399,7 +399,7 @@ class NodeHeader
   constexpr auto
   PrefixCmp(  //
       const uint8_t* key,
-      const size_t key_len) const  //
+      const size_t key_len) const noexcept  //
       -> int
   {
     if (prefix_.length == 0) return 0;
@@ -428,7 +428,7 @@ class NodeHeader
   HasSamePrefixWith(  //
       const uint8_t* key,
       const size_t key_len,
-      int64_t& offset) const  //
+      int64_t& offset) const noexcept  //
       -> bool
   {
     if (key_len - offset > prefix_.length
@@ -450,7 +450,7 @@ class NodeHeader
   GetMatchLengthWithPrefix(  //
       const uint8_t* key,
       const size_t key_len,
-      size_t offset) const  //
+      size_t offset) const noexcept  //
       -> size_t
   {
     const auto sfx_key_len = key_len - offset - 1;
@@ -474,7 +474,7 @@ class NodeHeader
   void
   CopyPrefixTo(  //
       uint8_t* key,
-      int64_t& offset)
+      int64_t& offset) noexcept
   {
     std::memcpy(&(key[offset]), prefix_.key, prefix_.length);
     offset += prefix_.length;
@@ -506,8 +506,8 @@ class NodeHeader
    * @retval A reference to a record if this node includes the given key.
    * @retval A null reference otherwise.
    */
-  auto SearchRecord(     //
-      uint8_t part_key)  //
+  auto SearchRecord(              //
+      uint8_t part_key) noexcept  //
       -> RecordRef;
 
   /**
@@ -522,7 +522,7 @@ class NodeHeader
   template <class T>
   void InsertRecord(  //
       uint8_t key,
-      const T& payload);
+      const T& payload) noexcept;
 
   /**
    * @brief Update a child node with a given key.
@@ -532,7 +532,7 @@ class NodeHeader
    */
   void UpdateChild(  //
       uint8_t key,
-      NodeHeader* child);
+      NodeHeader* child) noexcept;
 
   /**
    * @brief Expand this node to a larger capacity.
@@ -571,7 +571,7 @@ class NodeHeader
    * @param node A node to be released.
    */
   static void Delete(  //
-      NodeHeader* node);
+      NodeHeader* node) noexcept;
 
   /*##########################################################################*
    * Public type definitions
@@ -591,7 +591,7 @@ class NodeHeader
      */
     [[nodiscard]]
     constexpr auto
-    IsNull() const  //
+    IsNull() const noexcept  //
         -> bool
     {
       return word_ == 0;
@@ -603,7 +603,7 @@ class NodeHeader
      */
     [[nodiscard]]
     constexpr auto
-    HasChild() const  //
+    HasChild() const noexcept  //
         -> bool
     {
       return word_ != 0 && (word_ & kPayloadFlag) == 0;
@@ -615,7 +615,7 @@ class NodeHeader
      */
     [[nodiscard]]
     constexpr auto
-    HasPayload() const  //
+    HasPayload() const noexcept  //
         -> bool
     {
       return (word_ & kPayloadFlag) != 0;
@@ -626,7 +626,7 @@ class NodeHeader
      */
     [[nodiscard]]
     auto
-    GetChild() const  //
+    GetChild() const noexcept  //
         -> NodeHeader*
     {
       return reinterpret_cast<NodeHeader*>(word_);
@@ -637,7 +637,7 @@ class NodeHeader
      */
     [[nodiscard]]
     auto
-    GetPayloadLength() const  //
+    GetPayloadLength() const noexcept  //
         -> size_t
     {
       if constexpr (kIsVarLen) {
@@ -655,7 +655,7 @@ class NodeHeader
      */
     [[nodiscard]]
     auto
-    GetBlockSize() const  //
+    GetBlockSize() const noexcept  //
         -> size_t
     {
       if constexpr (kIsInline) {
@@ -672,8 +672,8 @@ class NodeHeader
      * @return The length of the copied payload.
      */
     auto
-    CopyPayload(          //
-        void* out) const  //
+    CopyPayload(                   //
+        void* out) const noexcept  //
         -> size_t
     {
       if constexpr (kIsInline) {
@@ -700,7 +700,7 @@ class NodeHeader
      */
     void
     SetChild(  //
-        const NodeHeader* child)
+        const NodeHeader* child) noexcept
     {
       word_ = reinterpret_cast<uint64_t>(child);
       assert((word_ & kPayloadFlag) == 0);
@@ -796,7 +796,7 @@ class NodeHeader
      * to the payload (e.g., destructing a tree).
      */
     void
-    ReleasePayload()
+    ReleasePayload() noexcept
     {
       if constexpr (kIsVarLen) {
         ::dbgroup::memory::Release(GetBlock());
@@ -811,7 +811,7 @@ class NodeHeader
      *
      */
     constexpr void
-    Clear()
+    Clear() noexcept
     {
       word_ = 0;
     }
@@ -869,7 +869,7 @@ class NodeHeader
      */
     [[nodiscard]]
     auto
-    GetBlock() const  //
+    GetBlock() const noexcept  //
         -> std::byte*
     {
       return reinterpret_cast<std::byte*>(word_ & ~kPayloadFlag);
@@ -911,7 +911,7 @@ class NodeHeader
      * @param container A word in a node.
      */
     constexpr explicit Record(  //
-        const Container& container)
+        const Container& container) noexcept
         : container_{container}
     {
     }
@@ -955,7 +955,7 @@ class NodeHeader
      */
     [[nodiscard]]
     constexpr auto
-    IsEmpty() const  //
+    IsEmpty() const noexcept  //
         -> bool
     {
       return container_.IsNull();
@@ -967,7 +967,7 @@ class NodeHeader
      */
     [[nodiscard]]
     constexpr auto
-    HasChild() const  //
+    HasChild() const noexcept  //
         -> bool
     {
       return container_.HasChild();
@@ -979,7 +979,7 @@ class NodeHeader
      */
     [[nodiscard]]
     constexpr auto
-    HasPayload() const  //
+    HasPayload() const noexcept  //
         -> bool
     {
       return container_.HasPayload();
@@ -990,7 +990,7 @@ class NodeHeader
      */
     [[nodiscard]]
     auto
-    GetChild() const  //
+    GetChild() const noexcept  //
         -> NodeHeader*
     {
       return container_.GetChild();
@@ -1002,7 +1002,7 @@ class NodeHeader
      */
     [[nodiscard]]
     auto
-    GetPayloadLength() const  //
+    GetPayloadLength() const noexcept  //
         -> size_t
     {
       return container_.GetPayloadLength();
@@ -1014,7 +1014,7 @@ class NodeHeader
      */
     [[nodiscard]]
     auto
-    GetBlockSize() const  //
+    GetBlockSize() const noexcept  //
         -> size_t
     {
       return HasPayload() ? container_.GetBlockSize() : 0;
@@ -1028,8 +1028,8 @@ class NodeHeader
      * @note This record must contain a payload.
      */
     auto
-    CopyPayload(          //
-        void* out) const  //
+    CopyPayload(                   //
+        void* out) const noexcept  //
         -> size_t
     {
       return container_.CopyPayload(out);
@@ -1040,7 +1040,7 @@ class NodeHeader
      */
     [[nodiscard]]
     constexpr auto
-    GetContainer() const  //
+    GetContainer() const noexcept  //
         -> const Container&
     {
       return container_;
@@ -1057,7 +1057,7 @@ class NodeHeader
      * record in a node is not modified.
      */
     void
-    ReleasePayload()
+    ReleasePayload() noexcept
     {
       if (!HasPayload()) return;
       container_.ReleasePayload();
@@ -1091,7 +1091,7 @@ class NodeHeader
      * @param container A word in a node.
      */
     constexpr explicit RecordRef(  //
-        Container* container)
+        Container* container) noexcept
         : container_{container}
     {
     }
@@ -1120,7 +1120,7 @@ class NodeHeader
      */
     [[nodiscard]]
     constexpr auto
-    Load() const  //
+    Load() const noexcept  //
         -> Record
     {
       return Record{*container_};
@@ -1132,7 +1132,7 @@ class NodeHeader
      */
     [[nodiscard]]
     constexpr auto
-    HasChild() const  //
+    HasChild() const noexcept  //
         -> bool
     {
       return container_->HasChild();
@@ -1144,7 +1144,7 @@ class NodeHeader
      */
     [[nodiscard]]
     constexpr auto
-    HasPayload() const  //
+    HasPayload() const noexcept  //
         -> bool
     {
       return container_->HasPayload();
@@ -1155,7 +1155,7 @@ class NodeHeader
      */
     [[nodiscard]]
     auto
-    GetChild() const  //
+    GetChild() const noexcept  //
         -> NodeHeader*
     {
       return container_->GetChild();
@@ -1169,8 +1169,8 @@ class NodeHeader
      * @note The record must contain a payload.
      */
     auto
-    CopyPayload(          //
-        void* out) const  //
+    CopyPayload(                   //
+        void* out) const noexcept  //
         -> size_t
     {
       return container_->CopyPayload(out);
@@ -1213,7 +1213,7 @@ class NodeHeader
      */
     void
     SetChild(  //
-        const NodeHeader* child)
+        const NodeHeader* child) noexcept
     {
       if (HasPayload()) {
         container_->ReleasePayload();
@@ -1231,7 +1231,7 @@ class NodeHeader
      */
     void
     Move(  //
-        const Record& record)
+        const Record& record) noexcept
     {
       *container_ = record.GetContainer();
     }
@@ -1245,7 +1245,7 @@ class NodeHeader
     template <class T>
     void
     Store(  //
-        const T& value)
+        const T& value) noexcept
     {
       static_assert(std::is_same_v<T, Record> || std::is_same_v<T, NodeHeader*>);
       if constexpr (std::is_same_v<T, Record>) {
@@ -1260,7 +1260,7 @@ class NodeHeader
      *
      */
     void
-    Clear()
+    Clear() noexcept
     {
       SetChild(nullptr);
     }
@@ -1315,7 +1315,7 @@ class NodeHeader
    *
    */
   constexpr void
-  AddRecordCount()
+  AddRecordCount() noexcept
   {
     ++record_count_;
   }
