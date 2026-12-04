@@ -1995,6 +1995,10 @@ TYPED_TEST(ArtFixture, InvalidBulkloadThrowsExceptions)
   EXPECT_EQ(index.Read(2), payload);
   EXPECT_EQ(TestFixture::ScanAll(index).size(), entries.size());
   EXPECT_THROW(index.Bulkload(entries), std::logic_error);
+
+  // empty entries do not modify the index even if it is not empty
+  EXPECT_NO_THROW(index.Bulkload(std::vector<Entry>{}));
+  EXPECT_EQ(TestFixture::ScanAll(index).size(), entries.size());
 }
 
 TEST(ArtBulkloadTest, KeysOverMultipleChunksCanBeBulkloaded)

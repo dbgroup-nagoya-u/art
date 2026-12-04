@@ -508,8 +508,8 @@ class Art
         !IsVarLenData<Payload>() || std::tuple_size_v<Entry> == 4,
         "Bulkload entries for variable-length payloads must include their "
         "lengths.");
-    VerifyEmptiness();
     if (entries.empty()) return;
+    VerifyEmptiness();
 
     // copy binary keys because ConvertToBinaryData may reuse its buffer
     auto&& keys = CopyBinaryKeys(entries);
