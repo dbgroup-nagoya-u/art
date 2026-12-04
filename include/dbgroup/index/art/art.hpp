@@ -2487,7 +2487,7 @@ class Art
       VerifyPayloadLength(pay_len);
       keys.Append(ConvertToBinaryData(key), key_len);
       if (i > 0 && !keys.IsLess(i - 1, i)) [[unlikely]] {
-        throw std::invalid_argument{"Bulkload entries must be sorted without duplicates."};
+        component::ThrowInvalidArgument("Bulkload entries must be sorted without duplicates.");
       }
     }
     return keys;
@@ -2775,7 +2775,7 @@ class Art
       -> std::shared_ptr<GC>
   {
     if (!gc) [[unlikely]] {
-      throw std::invalid_argument{"The garbage collector must not be nullptr."};
+      component::ThrowInvalidArgument("The garbage collector must not be nullptr.");
     }
     return gc;
   }
@@ -2808,11 +2808,11 @@ class Art
   {
     if constexpr (kIsVarKey) {
       if (key_len == 0 || key_len > kMaxVarKeySize) [[unlikely]] {
-        throw std::invalid_argument{"The key length must be in [1, kMaxVarKeySize]."};
+        component::ThrowInvalidArgument("The key length must be in [1, kMaxVarKeySize].");
       }
     } else {
       if (key_len != sizeof(Key)) [[unlikely]] {
-        throw std::invalid_argument{"The key length must be equal to sizeof(Key)."};
+        component::ThrowInvalidArgument("The key length must be equal to sizeof(Key).");
       }
     }
   }
@@ -2834,11 +2834,11 @@ class Art
   {
     if constexpr (IsVarLenData<T>()) {
       if (pay_len > kMaxVarPaySize) [[unlikely]] {
-        throw std::invalid_argument{"The payload length must be in [0, kMaxVarPaySize]."};
+        component::ThrowInvalidArgument("The payload length must be in [0, kMaxVarPaySize].");
       }
     } else {
       if (pay_len != sizeof(T)) [[unlikely]] {
-        throw std::invalid_argument{"The payload length must be equal to sizeof(Payload)."};
+        component::ThrowInvalidArgument("The payload length must be equal to sizeof(Payload).");
       }
     }
   }
