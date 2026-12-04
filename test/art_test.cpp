@@ -1433,6 +1433,38 @@ TYPED_TEST(ArtFixture, InsertAfterDeletingAllRecordsSucceeds)
   }
 }
 
+TYPED_TEST(ArtFixture, DeletedKeysCanBeInsertedAgainInAnyOrderInEachNodeType)
+{
+  for (const auto cap : kNodeCapacities) {
+    typename TestFixture::FixIndex index{};
+    typename TestFixture::FixIndex expected{};
+    for (uint64_t key = 0; key < cap; ++key) {
+      EXPECT_FALSE(index.Insert(key, TestFixture::MakePayload(key))) << "cap: " << cap;
+      EXPECT_FALSE(expected.Insert(key, TestFixture::MakePayload(key))) << "cap: " << cap;
+    }
+
+    // insert the deleted keys in reverse order, so the empty slots receive
+    // other keys than their deleted ones
+    for (uint64_t key = 0; key < cap; key += 2) {
+      EXPECT_TRUE(index.Delete(key)) << "cap: " << cap;
+    }
+    for (uint64_t key = (cap - 1) & ~1UL;; key -= 2) {
+      EXPECT_FALSE(index.Read(key)) << "cap: " << cap;
+      EXPECT_FALSE(index.Insert(key, TestFixture::MakePayload(key))) << "cap: " << cap;
+      if (key == 0) break;
+    }
+
+    // the node is not expanded, and the records are scanned in order
+    EXPECT_EQ(index.MemoryUsage(), expected.MemoryUsage()) << "cap: " << cap;
+    for (uint64_t key = 0; key < cap; ++key) {
+      EXPECT_EQ(index.Read(key), TestFixture::MakePayload(key)) << "cap: " << cap;
+    }
+    EXPECT_EQ(TestFixture::ScanAll(index), TestFixture::ScanAll(expected)) << "cap: " << cap;
+    EXPECT_EQ(TestFixture::ScanAllBackward(index), TestFixture::ScanAllBackward(expected))
+        << "cap: " << cap;
+  }
+}
+
 TYPED_TEST(ArtFixture, DeletedSlotsAreReusedForNewKeysInEachNodeType)
 {
   // Node256 does not leave deleted records

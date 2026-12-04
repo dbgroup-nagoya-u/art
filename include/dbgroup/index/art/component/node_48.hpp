@@ -18,6 +18,7 @@
 #define ART_DBGROUP_INDEX_ART_COMPONENT_NODE_48_HPP_
 
 // C++ standard libraries
+#include <bit>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -103,6 +104,7 @@ class alignas(kCacheLineSize) Node48 : public NodeHeader<Payload, Lock>
       const size_t offset,
       const size_t match_len) noexcept
       : Node{kNode48, key, offset, match_len}
+      , used_{0}
       , containers_{}
   {
     std::memset(indexes_, -1, k256);
@@ -118,6 +120,7 @@ class alignas(kCacheLineSize) Node48 : public NodeHeader<Payload, Lock>
   explicit Node48(  //
       const Orig* orig_node) noexcept
       : Node{kNode48, orig_node}
+      , used_{0}
       , containers_{}
   {
     std::memset(indexes_, -1, k256);
@@ -202,8 +205,9 @@ class alignas(kCacheLineSize) Node48 : public NodeHeader<Payload, Lock>
   /**
    * @brief Insert a given key and payload pair into this node.
    *
-   * If all the slots have been used, this function reuses the slot of a
-   * deleted record. Note that this function does not check key's uniqueness.
+   * This function uses the first empty slot (i.e., reuses the slot of a
+   * deleted record if it exists). Note that this function does not check
+   * key's uniqueness.
    *
    * @param key A partial key to be inserted.
    * @param payload A child node or a payload record to be inserted.
@@ -216,22 +220,14 @@ class alignas(kCacheLineSize) Node48 : public NodeHeader<Payload, Lock>
   {
     assert(HasCapacity());
 
-    const auto rec_num = GetRecordCount();
-    if (rec_num < k48) {
-      indexes_[key] = static_cast<int8_t>(rec_num);
-      GetRecordRef(rec_num).Store(payload);
+    const auto pos = static_cast<size_t>(std::countr_one(used_));
+    indexes_[key] = static_cast<int8_t>(pos);
+    GetRecordRef(pos).Store(payload);
+    used_ |= 1UL << pos;
+    if (pos < GetRecordCount()) {
+      AddDeletedCount(-1);  // the slot of a deleted record is reused
+    } else {
       AddRecordCount();
-      return;
-    }
-
-    // all the slots have been used, so reuse the empty slot of a deleted
-    // record (its key has been removed from the index array)
-    for (size_t i = 0; i < rec_num; ++i) {
-      if (!GetRecord(i).IsEmpty()) continue;
-      indexes_[key] = static_cast<int8_t>(i);
-      GetRecordRef(i).Store(payload);
-      AddDeletedCount(-1);
-      return;
     }
   }
 
@@ -253,8 +249,9 @@ class alignas(kCacheLineSize) Node48 : public NodeHeader<Payload, Lock>
   /**
    * @brief Mark the record with a given key as deleted.
    *
-   * This function removes the key from the index array, so the empty slot is
-   * reused for inserting any key (see `InsertRecord`).
+   * This function removes the key from the index array and the slot from the
+   * bitmap of used slots, so the empty slot is reused for inserting any key
+   * (see `InsertRecord`).
    *
    * @param key The partial key of a deleted record.
    */
@@ -262,6 +259,9 @@ class alignas(kCacheLineSize) Node48 : public NodeHeader<Payload, Lock>
   DeleteRecord(  //
       const uint8_t key) noexcept
   {
+    const auto idx = indexes_[key];
+    assert(idx >= 0);
+    used_ &= ~(1UL << static_cast<size_t>(idx));
     indexes_[key] = -1;
     AddDeletedCount(1);
   }
@@ -530,11 +530,26 @@ class alignas(kCacheLineSize) Node48 : public NodeHeader<Payload, Lock>
   }
 
   /*##########################################################################*
+   * Static assertions
+   *##########################################################################*/
+
+  static_assert(  //
+      AlignUp(AlignUp(sizeof(Node) + k256 + sizeof(uint64_t), alignof(Container))
+                  + (k48 * sizeof(Container)),
+              kCacheLineSize)
+          == AlignUp(sizeof(Node) + k256 + (k48 * sizeof(Container)), kCacheLineSize),
+      "The bitmap of used slots must fit into the padding for cache-line alignment.");
+
+  /*##########################################################################*
    * Internal member variables
    *##########################################################################*/
 
   /// @brief A key region.
   int8_t indexes_[k256];
+
+  /// @brief A bitmap of used slots (i.e., the slots of live records).
+  /// @note This bitmap uses the padding for cache-line alignment.
+  uint64_t used_;
 
   /// @brief A container region.
   Container containers_[k48];

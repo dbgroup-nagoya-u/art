@@ -180,6 +180,20 @@ MaxPaySize() noexcept  //
   return IsVarLenData<T>() ? kMaxVarPaySize : sizeof(T);
 }
 
+/**
+ * @param size A target size.
+ * @param align An alignment.
+ * @return The given size rounded up to a multiple of the alignment.
+ */
+constexpr auto
+AlignUp(  //
+    const size_t size,
+    const size_t align) noexcept  //
+    -> size_t
+{
+  return (size + align - 1) / align * align;
+}
+
 }  // namespace dbgroup::index::art::component
 
 #endif  // ART_DBGROUP_INDEX_ART_COMPONENT_COMMON_HPP_

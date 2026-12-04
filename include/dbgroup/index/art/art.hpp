@@ -1006,8 +1006,9 @@ class Art
         continue;
       }
       if (!record.HasChild()) {
-        // a record has been deleted, so reuse it (note that Node48 removes the
-        // keys of deleted records, so it inserts the key as a new record)
+        // a record has been deleted, so reuse it (note that Node16 and Node48
+        // remove the keys of deleted records, so they insert the key as a new
+        // record)
         auto x_grd = grd.TryLockX(kInsDelMask);
         if (!x_grd) continue;
         rec_ref.SetPayload(gc, src, pay_len);
