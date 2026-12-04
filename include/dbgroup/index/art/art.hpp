@@ -35,6 +35,7 @@
 
 // our libraries
 #include <dbgroup/constants.hpp>
+#include <dbgroup/index/binary_keys.hpp>
 #include <dbgroup/index/fix_len_wrapper.hpp>
 #include <dbgroup/index/utility.hpp>
 #include <dbgroup/lock/omcs_lock.hpp>
@@ -1768,182 +1769,6 @@ class Art
   static constexpr size_t k48 = component::k48;
 
   /*##########################################################################*
-   * Internal classes
-   *##########################################################################*/
-
-  /**
-   * @brief A class for retaining the binary representations of keys.
-   *
-   * This class stores keys in a list of chunks, so it does not reallocate
-   * existing keys. Each chunk is released when all of its keys are consumed
-   * (see `Release`), which bounds the total memory usage during bulkloading.
-   */
-  class BinaryKeys
-  {
-   public:
-    /*########################################################################*
-     * Public constructors and assignment operators
-     *########################################################################*/
-
-    /**
-     * @brief Create an empty container.
-     *
-     * @param key_num The expected number of keys.
-     */
-    explicit BinaryKeys(  //
-        const size_t key_num)
-    {
-      addrs_.reserve(key_num);
-      lens_.reserve(key_num);
-    }
-
-    /*########################################################################*
-     * Public APIs
-     *########################################################################*/
-
-    /**
-     * @brief Copy a given binary key into this container.
-     *
-     * @param key A binary key.
-     * @param key_len The length of the key.
-     */
-    void
-    Append(  //
-        const uint8_t* key,
-        const size_t key_len)
-    {
-      if (chunks_.empty() || chunk_used_ + key_len > kChunkSize) {
-        // a key must not span chunks, so prepare a new chunk
-        auto& chunk = chunks_.emplace_back(std::make_unique<Chunk>());
-        chunk->data = std::make_unique_for_overwrite<uint8_t[]>(kChunkSize);
-        chunk->first_key = addrs_.size();
-        chunk_used_ = 0;
-      }
-
-      auto& chunk = *chunks_.back();
-      auto* addr = &(chunk.data[chunk_used_]);
-      std::memcpy(addr, key, key_len);
-      chunk_used_ += key_len;
-      chunk.remaining.fetch_add(1, std::memory_order_relaxed);
-      addrs_.emplace_back(addr);
-      lens_.emplace_back(static_cast<uint16_t>(key_len));
-    }
-
-    /**
-     * @brief Mark a given key as consumed.
-     *
-     * If all the keys in a chunk are consumed, the chunk is released.
-     *
-     * @param pos The position of a key.
-     * @note This function is thread-safe, but a consumed key must not be
-     * accessed anymore.
-     */
-    void
-    Release(  //
-        const size_t pos)
-    {
-      // find the last chunk whose first key precedes the given position
-      auto&& iter = std::upper_bound(
-          chunks_.begin(), chunks_.end(), pos,
-          [](const size_t p, const std::unique_ptr<Chunk>& c) { return p < c->first_key; });
-      auto& chunk = **std::prev(iter);
-      if (chunk.remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-        chunk.data.reset();
-      }
-    }
-
-    /**
-     * @param pos The position of a key.
-     * @return The binary key at the position.
-     */
-    [[nodiscard]]
-    auto
-    Get(                         //
-        const size_t pos) const  //
-        -> const uint8_t*
-    {
-      return addrs_[pos];
-    }
-
-    /**
-     * @param pos The position of a key.
-     * @return The length of the key at the position.
-     */
-    [[nodiscard]]
-    auto
-    GetLength(                   //
-        const size_t pos) const  //
-        -> size_t
-    {
-      return lens_[pos];
-    }
-
-    /**
-     * @param lhs The position of a key.
-     * @param rhs The position of another key.
-     * @retval true if the left key is less than the right one.
-     * @retval false otherwise.
-     */
-    [[nodiscard]]
-    auto
-    IsLess(  //
-        const size_t lhs,
-        const size_t rhs) const  //
-        -> bool
-    {
-      const auto l_len = GetLength(lhs);
-      const auto r_len = GetLength(rhs);
-      const auto cmp = std::memcmp(Get(lhs), Get(rhs), std::min(l_len, r_len));
-      return cmp < 0 || (cmp == 0 && l_len < r_len);
-    }
-
-   private:
-    /*########################################################################*
-     * Internal classes
-     *########################################################################*/
-
-    /**
-     * @brief A chunk for retaining consecutive keys.
-     *
-     */
-    struct Chunk {
-      /// @brief A buffer for keys.
-      std::unique_ptr<uint8_t[]> data;
-
-      /// @brief The position of the first key in this chunk.
-      size_t first_key;
-
-      /// @brief The number of keys that are not consumed yet.
-      std::atomic_size_t remaining;
-    };
-
-    /*########################################################################*
-     * Internal constants
-     *########################################################################*/
-
-    /// @brief The size of each chunk (i.e., 1 MiB).
-    /// @note Keys are much smaller than chunks (see the static assertion on
-    /// `kMaxKeySize`), so each key fits into one chunk.
-    static constexpr size_t kChunkSize = 1UL << 20UL;
-
-    /*########################################################################*
-     * Internal member variables
-     *########################################################################*/
-
-    /// @brief Chunks for retaining keys.
-    std::vector<std::unique_ptr<Chunk>> chunks_{};
-
-    /// @brief The used size of the last chunk.
-    size_t chunk_used_{};
-
-    /// @brief The addresses of keys.
-    std::vector<const uint8_t*> addrs_{};
-
-    /// @brief The lengths of keys.
-    std::vector<uint16_t> lens_{};
-  };
-
-  /*##########################################################################*
    * Internal utility functions
    *##########################################################################*/
 
@@ -3057,6 +2882,10 @@ class Art
   static_assert(  //
       kMaxKeySize < (1UL << kLevelBitNum),
       "The maximum key length must be less than the capacity of node levels.");
+
+  static_assert(  //
+      kMaxKeySize <= BinaryKeys::kMaxKeyLen,
+      "The maximum key length must fit into binary keys for bulkloading.");
 
   static_assert(  //
       GC::template HasTarget<NodePage>(),
