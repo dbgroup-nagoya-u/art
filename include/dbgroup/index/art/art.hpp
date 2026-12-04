@@ -235,7 +235,7 @@ class Art
     const auto* bin_key = ConvertToBinaryData(key);
 
     Stack stack{};
-    stack.reserve(sizeof(Key));
+    stack.reserve(kStackCap);
     while (true) {
       const auto offset = SearchTargetNode(stack, bin_key, key_len);
       if (!std::get<0>(stack.back())) {
@@ -431,7 +431,7 @@ class Art
     const void* src = GetSrcAddr(payload);
 
     Stack stack{};
-    stack.reserve(sizeof(Key));
+    stack.reserve(kStackCap);
     while (true) {
       const auto [rec_ref, in_hdr] = SearchPayload(stack, bin_key, key_len);
       if (!rec_ref) return false;  // the key does not exist
@@ -470,7 +470,7 @@ class Art
     const auto* bin_key = ConvertToBinaryData(key);
 
     Stack stack{};
-    stack.reserve(sizeof(Key));
+    stack.reserve(kStackCap);
     while (true) {
       const auto [rec_ref, in_hdr] = SearchPayload(stack, bin_key, key_len);
       if (!rec_ref) return false;  // the key does not exist
@@ -1747,6 +1747,14 @@ class Art
   /// @brief The maximum size of keys.
   static constexpr size_t kMaxKeySize = component::MaxKeySize<Key>();
 
+  /// @brief The initial capacity of stacks for searching keys.
+  /// @note A stack retains at most a node for each key byte and a dummy
+  /// element, so this capacity covers all fixed-length keys. For
+  /// variable-length keys, it assumes that each node consumes up to a word
+  /// (i.e., its prefix and a partial key) and that four more branches make
+  /// most keys unique.
+  static constexpr size_t kStackCap = kIsVarKey ? (kMaxKeySize / kWordSize) + 4 : sizeof(Key) + 1;
+
   /// @brief A flag for indicating variable-length payloads.
   static constexpr bool kIsVarPay = IsVarLenData<Payload>();
 
@@ -2016,7 +2024,7 @@ class Art
     auto create_pay = [&]() { return Record::FromPayload(gc, src, pay_len); };
 
     Stack stack{};
-    stack.reserve(sizeof(Key));
+    stack.reserve(kStackCap);
     while (true) {
       RecordRef rec_ref{};
       const auto offset = SearchTargetNode(stack, bin_key, key_len, &rec_ref);
