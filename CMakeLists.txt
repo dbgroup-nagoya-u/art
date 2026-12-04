@@ -29,7 +29,7 @@ if(NOT TARGET dbgroup::${PROJECT_NAME})
 
   set(
     ART_MAX_VARLEN_KEY_SIZE
-    "128" CACHE STRING
+    "256" CACHE STRING
     "The expected maximum size of a variable-length key."
   )
 

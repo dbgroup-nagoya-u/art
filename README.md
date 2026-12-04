@@ -10,11 +10,13 @@ This repository contains open source implementations of an adaptive radix tree (
     - [Build and Run Unit Tests](#build-and-run-unit-tests)
 - [Usage](#usage)
     - [Linking by CMake](#linking-by-cmake)
+    - [Construction](#construction)
     - [Read/Write APIs](#readwrite-apis)
+    - [Inlining Payloads](#inlining-payloads)
+    - [Key Order](#key-order)
+- [Acknowledgments](#acknowledgments)
 
 ## Build
-
-**Note**: this is a header only library. You can use this without pre-build.
 
 ### Prerequisites
 
@@ -29,7 +31,7 @@ sudo apt update && sudo apt install -y \
 #### Tuning Parameters
 
 - `ART_USE_SIMD_IF_POSSIBLE`: Use SSE2 instructions if possible (default `ON`).
-- `ART_MAX_VARLEN_KEY_SIZE`: The expected maximum size of a variable-length key (default `128`).
+- `ART_MAX_VARLEN_KEY_SIZE`: The expected maximum size of a variable-length key (default `256`).
 - `ART_MAX_VARLEN_PAYLOAD_SIZE`: The expected maximum size of a variable-length payload (default `256`).
 
 #### Build Options for Unit Testing
@@ -37,6 +39,8 @@ sudo apt update && sudo apt install -y \
 Please refer to [index-fixtures](https://github.com/dbgroup-nagoya-u/index-fixtures?tab=readme-ov-file#build-options) for more build options.
 
 - `ART_BUILD_TESTS`: Build unit tests for this library if `ON` (default `OFF`).
+
+ThreadSanitizer (`DBGROUP_TEST_SANITIZER=thread`) loads `test/tsan.supp` automatically to suppress races caused by optimistic reads of node fields.
 
 ### Build and Run Unit Tests
 
@@ -86,8 +90,6 @@ auto art = Art_t::Builder{}
                .Build();  // std::unique_ptr<Art_t>
 ```
 
-`ArtFixLen::Builder` provides the same setters, and its `Build` returns `std::unique_ptr<ArtFixLen>`.
-
 - `SetGCInterval`: The interval of garbage collection in milliseconds (default: `100`).
 - `SetGCThreadNum`: The number of worker threads for garbage collection (default: `1`).
 - `SetGC`: A garbage collector shared with other indexes. If it is set, the ART shares it, and so the parameters of garbage collection are ignored.
@@ -96,9 +98,22 @@ auto art = Art_t::Builder{}
 
 We provide the same read/write APIs for the implemented indexes. See [here](https://github.com/dbgroup-nagoya-u/index-benchmark/wiki/Common-APIs-for-Index-Implementations) for common APIs and usage examples.
 
-- `::dbgroup::index::art::Art` provides the standard APIs, which output payloads via `PayloadBuf`.
-- `::dbgroup::index::art::ArtFixLen` provides the APIs returning `std::optional`.
+### Inlining Payloads
 
-All the APIs except bulkload are thread-safe with optimistic lock coupling, and bulkload must not be called concurrently with other APIs. Scans guarantee consistency per node (i.e., modifications of a node after it is copied into an iterator may not be returned). Since an iterator holds a guard for epoch-based GC, a thread holding an iterator must not call the other APIs. By default, only `std::byte *` keys and payloads are treated as variable-length data; specialize `::dbgroup::index::IsVarLenData` to treat other types (e.g., `char *`) as variable-length data. By default, pointers and fixed-length payloads shorter than eight bytes are embedded into nodes, and the other payloads are allocated separately. Since the most significant bit of each word distinguishes payloads from child nodes, specialize `::dbgroup::index::art::IsInlinable` to embed other payloads (e.g., `uint64_t`) only if they never set the most significant bit.
+By default, pointers and fixed-length payloads shorter than eight bytes are embedded into nodes, and the other payloads are allocated separately. Since the most significant bit of each word distinguishes payloads from child nodes, specialize `::dbgroup::index::art::IsInlinable` to embed other payloads (e.g., `uint64_t`) only if they never set the most significant bit.
+
+### Key Order
+
+An ART compares keys as byte sequences (i.e., using `std::memcmp`) after converting them with `::dbgroup::index::ConvertToBinaryData`, so scans return records in the following order.
+
+- Integers (up to 64 bits) and floating point numbers are converted into big-endian representations whose byte order follows the order of their values, including negative values. Every NaN is treated as the minimum value, and `-0.0` is treated as the same key as `+0.0`.
+- Variable-length keys (e.g., strings and byte arrays) are compared in lexicographical order, so a key precedes the longer keys starting with it. Each key must have from one to `ART_MAX_VARLEN_KEY_SIZE` bytes.
+- The other keys (e.g., structs and arrays) are used as binary data without conversion, so their order may differ from the order of their values (e.g., arrays with multi-byte elements on little-endian machines). If you need another order, specialize `::dbgroup::index::ConvertToBinaryData` and `::dbgroup::index::ConvertFromBinaryData` for your key type before instantiating an ART.
+
+## Acknowledgments
+
+This work is based on results from project JPNP16007 commissioned by the New Energy and Industrial Technology Development Organization (NEDO), and it was supported partially by KAKENHI (JP20K19804, JP21H03555, JP22H03594, and JP25K21206).
+
+We used Claude, a generative AI model developed by Anthropic, to assist with development tasks such as debugging.
 
 [^1]: [V. Leis, A. Kemper, and T. Neumann, "The adaptive radix tree: ARTful indexing for main-memory databases," In Proc. ICDE, pp.38-49, 2013.](https://db.in.tum.de/~leis/papers/ART.pdf)
