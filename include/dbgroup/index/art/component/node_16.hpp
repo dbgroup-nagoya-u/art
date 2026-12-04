@@ -70,6 +70,7 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
   using Larger = Node48<Payload, Lock>;
 
   // header members used in this class
+  using Node::AddDeletedCount;
   using Node::AddRecordCount;
   using Node::GetLiveRecordCount;
   using Node::GetRecordCount;
@@ -209,7 +210,8 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
   /**
    * @brief Insert a given key and payload pair into this node.
    *
-   * Note that this function does not check key's uniqueness.
+   * If all the slots have been used, this function reuses the slot of a
+   * deleted record. Note that this function does not check key's uniqueness.
    *
    * @param key A partial key to be inserted.
    * @param payload A child node or a payload record to be inserted.
@@ -223,9 +225,21 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
     assert(HasCapacity());
 
     const auto rec_num = GetRecordCount();
-    keys_[rec_num] = key;
-    GetRecordRef(rec_num).Store(payload);
-    AddRecordCount();
+    if (rec_num < k16) {
+      keys_[rec_num] = key;
+      GetRecordRef(rec_num).Store(payload);
+      AddRecordCount();
+      return;
+    }
+
+    // all the slots have been used, so reuse the slot of a deleted record
+    for (size_t i = 0; i < rec_num; ++i) {
+      if (!GetRecord(i).IsEmpty()) continue;
+      keys_[i] = key;
+      GetRecordRef(i).Store(payload);
+      AddDeletedCount(-1);
+      return;
+    }
   }
 
   /**
@@ -241,6 +255,22 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
   {
     const auto pos = SearchPosition(key);
     GetRecordRef(pos).SetChild(child);
+  }
+
+  /**
+   * @brief Mark the record with a given key as deleted.
+   *
+   * The partial key remains in this node, so inserting the same key reuses the
+   * slot. Inserting another key reuses the slot if all the slots have been
+   * used (see `InsertRecord`).
+   *
+   * @param key The partial key of a deleted record.
+   */
+  void
+  DeleteRecord(  //
+      [[maybe_unused]] const uint8_t key) noexcept
+  {
+    AddDeletedCount(1);
   }
 
   /**

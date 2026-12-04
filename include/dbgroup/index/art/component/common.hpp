@@ -54,6 +54,19 @@ enum NodeType : uint32_t {
 /// dbgroup/constants.hpp).
 constexpr size_t k48 = 48;
 
+/// @brief The number of live records for shrinking Node16 into Node4.
+/// @note The shrinking thresholds follow the reference implementation of the
+/// original paper (i.e., 3, 12, and 37), which leaves margins below the
+/// capacities of smaller nodes so that alternating insertions and deletions
+/// around the capacities do not replace nodes repeatedly.
+constexpr size_t kShrink16 = 3;
+
+/// @brief The number of live records for shrinking Node48 into Node16.
+constexpr size_t kShrink48 = 12;
+
+/// @brief The number of live records for shrinking Node256 into Node48.
+constexpr size_t kShrink256 = 37;
+
 /// @brief The number of bits for representing node levels.
 constexpr size_t kLevelBitNum = 14;
 

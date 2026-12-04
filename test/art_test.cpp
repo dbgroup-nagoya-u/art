@@ -42,6 +42,7 @@
 #include <gtest/gtest.h>
 
 // our libraries
+#include <dbgroup/constants.hpp>
 #include <dbgroup/index/utility.hpp>
 #include <dbgroup/lock/omcs_lock.hpp>
 #include <dbgroup/memory/epoch_based_gc.hpp>
@@ -1432,6 +1433,85 @@ TYPED_TEST(ArtFixture, InsertAfterDeletingAllRecordsSucceeds)
   }
 }
 
+TYPED_TEST(ArtFixture, DeletedSlotsAreReusedForNewKeysInEachNodeType)
+{
+  // Node256 does not leave deleted records
+  for (const size_t cap : {k4, k16, component::k48}) {
+    typename TestFixture::FixIndex index{};
+    typename TestFixture::FixIndex expected{};
+    for (uint64_t key = 0; key < cap; ++key) {
+      EXPECT_FALSE(index.Insert(key, TestFixture::MakePayload(key))) << "cap: " << cap;
+      EXPECT_FALSE(expected.Insert(key + 1, TestFixture::MakePayload(key + 1))) << "cap: " << cap;
+    }
+
+    // a new key reuses the slot of a deleted record without expanding the node
+    EXPECT_EQ(index.Delete(0), TestFixture::MakePayload(0)) << "cap: " << cap;
+    EXPECT_FALSE(index.Insert(cap, TestFixture::MakePayload(cap))) << "cap: " << cap;
+    EXPECT_EQ(index.MemoryUsage(), expected.MemoryUsage()) << "cap: " << cap;
+    EXPECT_FALSE(index.Read(0)) << "cap: " << cap;
+    for (uint64_t key = 1; key <= cap; ++key) {
+      EXPECT_EQ(index.Read(key), TestFixture::MakePayload(key)) << "cap: " << cap;
+    }
+    const auto& records = TestFixture::ScanAll(index);
+    ASSERT_EQ(records.size(), cap) << "cap: " << cap;
+    for (uint64_t i = 0; i < cap; ++i) {
+      EXPECT_EQ(records[i].first, i + 1) << "cap: " << cap;  // in order
+      EXPECT_EQ(records[i].second, TestFixture::MakePayload(i + 1)) << "cap: " << cap;
+    }
+
+    // the deleted key can be inserted again by expanding the node
+    EXPECT_FALSE(index.Insert(0, TestFixture::MakePayload(0))) << "cap: " << cap;
+    for (uint64_t key = 0; key <= cap; ++key) {
+      EXPECT_EQ(index.Read(key), TestFixture::MakePayload(key)) << "cap: " << cap;
+    }
+    EXPECT_EQ(TestFixture::ScanAll(index).size(), cap + 1) << "cap: " << cap;
+  }
+}
+
+TYPED_TEST(ArtFixture, NodesShrinkOnlyAtThresholdsInEachNodeType)
+{
+  // each pair is the capacity of a smaller node and the shrinking threshold
+  // of the larger one
+  constexpr std::array<std::pair<size_t, size_t>, 3> kThresholds{
+      std::pair{k4, component::kShrink16},
+      std::pair{k16, component::kShrink48},
+      std::pair{component::k48, component::kShrink256},
+  };
+  auto make_index = [](const size_t rec_num) {
+    auto index = std::make_unique<typename TestFixture::FixIndex>();
+    for (uint64_t key = 0; key < rec_num; ++key) {
+      index->Write(key, TestFixture::MakePayload(key));
+    }
+    return index;
+  };
+
+  for (const auto [cap, threshold] : kThresholds) {
+    // expand a node to the larger one
+    auto index = make_index(cap + 1);
+
+    // the larger node remains until the number of records reaches a threshold
+    for (auto rec_num = cap; rec_num > threshold; --rec_num) {
+      const auto usage = index->MemoryUsage();
+      EXPECT_TRUE(index->Delete(rec_num)) << "cap: " << cap;
+      const auto& smaller = make_index(rec_num);
+      EXPECT_GT(index->MemoryUsage().second, smaller->MemoryUsage().second) << "cap: " << cap;
+
+      // alternating insertions and deletions do not replace the node
+      EXPECT_FALSE(index->Insert(rec_num, TestFixture::MakePayload(rec_num))) << "cap: " << cap;
+      EXPECT_EQ(index->MemoryUsage(), usage) << "cap: " << cap;
+      EXPECT_TRUE(index->Delete(rec_num)) << "cap: " << cap;
+    }
+
+    // the node shrinks at the threshold
+    EXPECT_TRUE(index->Delete(threshold)) << "cap: " << cap;
+    EXPECT_EQ(index->MemoryUsage(), make_index(threshold)->MemoryUsage()) << "cap: " << cap;
+    for (uint64_t key = 0; key < threshold; ++key) {
+      EXPECT_EQ(index->Read(key), TestFixture::MakePayload(key)) << "cap: " << cap;
+    }
+    EXPECT_FALSE(index->Read(threshold)) << "cap: " << cap;
+  }
+}
+
 /*############################################################################*
  * Test definitions: construction
  *############################################################################*/
@@ -2164,8 +2244,9 @@ TYPED_TEST(ArtFixture, ConcurrentScansDuringNodeReplacementsOnAllLevelsAreConsis
 {
   // writers repeatedly expand and shrink the nodes on every level (including
   // the root), so scans often find all the nodes of their snapshots removed
-  constexpr uint64_t kFanOut = 4;
-  static_assert(kWriterNum <= kFanOut);
+  // (each writer modifies the subtree of its own child of the root)
+  constexpr uint64_t kFanOut = component::kShrink16;
+  constexpr uint64_t kNodeWriterNum = kFanOut;
   typename TestFixture::FixIndex index{};
   auto make_key = [](const uint64_t b0, const uint64_t b1, const uint64_t b2, const uint64_t b7) {
     return (b0 << 56UL) | (b1 << 48UL) | (b2 << 40UL) | b7;
@@ -2190,21 +2271,27 @@ TYPED_TEST(ArtFixture, ConcurrentScansDuringNodeReplacementsOnAllLevelsAreConsis
   auto writer = [&](const uint64_t w) {
     std::mt19937_64 rand{w};
     std::uniform_int_distribution<uint64_t> dist{0, kFanOut - 1};
-    auto toggle = [&](const uint64_t key) {
-      index.Insert(key, TestFixture::MakePayload(key), sizeof(uint64_t));
-      index.Delete(key, sizeof(uint64_t));
+    auto toggle = [&](const uint64_t key1, const uint64_t key2) {
+      index.Insert(key1, TestFixture::MakePayload(key1), sizeof(uint64_t));
+      index.Insert(key2, TestFixture::MakePayload(key2), sizeof(uint64_t));
+      index.Delete(key2, sizeof(uint64_t));
+      index.Delete(key1, sizeof(uint64_t));
     };
     for (size_t i = 0; i < kStressRoundNum; ++i) {
-      // the fifth child expands a Node4 into a Node16 and its deletion shrinks
-      // the node again, so each round replaces the nodes on a random path
+      // two more children expand a Node4 into a Node16 and their deletion
+      // shrinks the node again, so each round replaces the nodes on a random
+      // path
       const auto b1 = dist(rand);
       const auto b2 = dist(rand);
-      const std::array<uint64_t, 3> keys{make_key(w, kFanOut, 0, 0),  //
-                                         make_key(w, b1, kFanOut, 0), make_key(w, b1, b2, kFanOut)};
+      const std::array<uint64_t, 6> keys{
+          make_key(w, kFanOut, 0, 0),   make_key(w, kFanOut + 1, 0, 0),
+          make_key(w, b1, kFanOut, 0),  make_key(w, b1, kFanOut + 1, 0),
+          make_key(w, b1, b2, kFanOut), make_key(w, b1, b2, kFanOut + 1),
+      };
       for (const auto key : keys) {
         index.Insert(key, TestFixture::MakePayload(key), sizeof(uint64_t));
       }
-      toggle(make_key(kFanOut, w, 0, 0));  // the root
+      toggle(make_key(kFanOut, w, 0, 0), make_key(kFanOut + 1, w, 0, 0));  // the root
       for (auto it = keys.rbegin(); it != keys.rend(); ++it) {
         index.Delete(*it, sizeof(uint64_t));
       }
@@ -2256,7 +2343,7 @@ TYPED_TEST(ArtFixture, ConcurrentScansDuringNodeReplacementsOnAllLevelsAreConsis
     scanners.emplace_back(scanner, i);
   }
   std::vector<std::thread> writers{};
-  for (uint64_t w = 0; w < kWriterNum; ++w) {
+  for (uint64_t w = 0; w < kNodeWriterNum; ++w) {
     writers.emplace_back(writer, w);
   }
   for (auto& t : writers) {

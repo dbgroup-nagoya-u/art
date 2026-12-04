@@ -155,22 +155,25 @@ class NodeHeader
   /**
    * @retval true if this node has free space for a new record.
    * @retval false otherwise.
+   * @note Since the slots of deleted records are reused, this function
+   * compares the number of live records with the capacity.
    */
   [[nodiscard]]
   constexpr auto
   HasCapacity() const noexcept  //
       -> bool
   {
+    const auto rec_num = GetLiveRecordCount();
     switch (GetNodeType()) {
       case kNode4:
-        return record_count_ < k4;
+        return rec_num < k4;
       case kNode16:
-        return record_count_ < k16;
+        return rec_num < k16;
       case kNode48:
-        return record_count_ < k48;
+        return rec_num < k48;
       case kNode256:
       default:
-        return record_count_ < k256;
+        return rec_num < k256;
     }
   }
 
@@ -182,7 +185,9 @@ class NodeHeader
    * deletion).
    * @retval false otherwise.
    * @note Node4 can shrink (i.e., be removed) only if it has neither records
-   * nor a payload in its header.
+   * nor a payload in its header. The other nodes shrink only if the number of
+   * live records is reduced to `kShrink16`, `kShrink48`, or `kShrink256`,
+   * which is less than the capacity of the smaller nodes.
    */
   [[nodiscard]]
   constexpr auto
@@ -196,12 +201,12 @@ class NodeHeader
       case kNode4:
         return rec_num == 0 && (del_hdr || !payload_.HasPayload());
       case kNode16:
-        return rec_num <= k4;
+        return rec_num <= kShrink16;
       case kNode48:
-        return rec_num <= k16;
+        return rec_num <= kShrink48;
       case kNode256:
       default:
-        return rec_num <= k48;
+        return rec_num <= kShrink256;
     }
   }
 
@@ -533,6 +538,16 @@ class NodeHeader
   void UpdateChild(  //
       uint8_t key,
       NodeHeader* child) noexcept;
+
+  /**
+   * @brief Mark the record with a given key as deleted.
+   *
+   * @param key The partial key of a deleted record.
+   * @note The record must have been cleared (i.e., its payload has been retired
+   * or its child node has been removed) before calling this function.
+   */
+  void DeleteRecord(  //
+      uint8_t key) noexcept;
 
   /**
    * @brief Expand this node to a larger capacity.

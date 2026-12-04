@@ -57,6 +57,7 @@ class alignas(kCacheLineSize) Node256 : public NodeHeader<Payload, Lock>
   using Smaller = Node48<Payload, Lock>;
 
   // header members used in this class
+  using Node::AddDeletedCount;
   using Node::AddRecordCount;
   using Node::GetLiveRecordCount;
   using Node::HasCapacity;
@@ -222,6 +223,21 @@ class alignas(kCacheLineSize) Node256 : public NodeHeader<Payload, Lock>
       Node* child) noexcept
   {
     GetRecordRef(key).SetChild(child);
+  }
+
+  /**
+   * @brief Mark the record with a given key as deleted.
+   *
+   * Since this node accesses its records directly by partial keys, the empty
+   * slot is reused for inserting the same key.
+   *
+   * @param key The partial key of a deleted record.
+   */
+  void
+  DeleteRecord(  //
+      [[maybe_unused]] const uint8_t key) noexcept
+  {
+    AddDeletedCount(1);  // the number of records is decreased instead
   }
 
   /**

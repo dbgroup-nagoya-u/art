@@ -62,6 +62,7 @@ class alignas(kCacheLineSize) Node48 : public NodeHeader<Payload, Lock>
   using Larger = Node256<Payload, Lock>;
 
   // header members used in this class
+  using Node::AddDeletedCount;
   using Node::AddRecordCount;
   using Node::GetLiveRecordCount;
   using Node::GetRecordCount;
@@ -201,7 +202,8 @@ class alignas(kCacheLineSize) Node48 : public NodeHeader<Payload, Lock>
   /**
    * @brief Insert a given key and payload pair into this node.
    *
-   * Note that this function does not check key's uniqueness.
+   * If all the slots have been used, this function reuses the slot of a
+   * deleted record. Note that this function does not check key's uniqueness.
    *
    * @param key A partial key to be inserted.
    * @param payload A child node or a payload record to be inserted.
@@ -215,9 +217,22 @@ class alignas(kCacheLineSize) Node48 : public NodeHeader<Payload, Lock>
     assert(HasCapacity());
 
     const auto rec_num = GetRecordCount();
-    indexes_[key] = rec_num;
-    GetRecordRef(rec_num).Store(payload);
-    AddRecordCount();
+    if (rec_num < k48) {
+      indexes_[key] = static_cast<int8_t>(rec_num);
+      GetRecordRef(rec_num).Store(payload);
+      AddRecordCount();
+      return;
+    }
+
+    // all the slots have been used, so reuse the empty slot of a deleted
+    // record (its key has been removed from the index array)
+    for (size_t i = 0; i < rec_num; ++i) {
+      if (!GetRecord(i).IsEmpty()) continue;
+      indexes_[key] = static_cast<int8_t>(i);
+      GetRecordRef(i).Store(payload);
+      AddDeletedCount(-1);
+      return;
+    }
   }
 
   /**
@@ -233,6 +248,22 @@ class alignas(kCacheLineSize) Node48 : public NodeHeader<Payload, Lock>
   {
     const auto idx = indexes_[key];
     GetRecordRef(idx).SetChild(child);
+  }
+
+  /**
+   * @brief Mark the record with a given key as deleted.
+   *
+   * This function removes the key from the index array, so the empty slot is
+   * reused for inserting any key (see `InsertRecord`).
+   *
+   * @param key The partial key of a deleted record.
+   */
+  void
+  DeleteRecord(  //
+      const uint8_t key) noexcept
+  {
+    indexes_[key] = -1;
+    AddDeletedCount(1);
   }
 
   /**

@@ -92,6 +92,14 @@ NodeHeader<Payload, Lock>::UpdateChild(  //
 }
 
 template <class Payload, class Lock>
+void
+NodeHeader<Payload, Lock>::DeleteRecord(  //
+    const uint8_t key) noexcept
+{
+  Visit([&](auto* n) { n->DeleteRecord(key); });
+}
+
+template <class Payload, class Lock>
 auto
 NodeHeader<Payload, Lock>::Expand()  //
     -> NodeHeader*

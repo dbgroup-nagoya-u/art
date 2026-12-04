@@ -1006,7 +1006,8 @@ class Art
         continue;
       }
       if (!record.HasChild()) {
-        // a record has been deleted, so reuse it
+        // a record has been deleted, so reuse it (note that Node48 removes the
+        // keys of deleted records, so it inserts the key as a new record)
         auto x_grd = grd.TryLockX(kInsDelMask);
         if (!x_grd) continue;
         rec_ref.SetPayload(gc, src, pay_len);
@@ -1282,7 +1283,7 @@ class Art
     CopyPayload(rec_ref.Load(), old);
     rec_ref.Retire(gc_.get());
     if (!in_header) {
-      node->AddDeletedCount(1);
+      node->DeleteRecord(key[std::get<1>(stack[last]) + node->GetPrefixLength()]);
     }
     VerIncrement<kInsDelMask>(x_grds.back());
 
@@ -1302,7 +1303,7 @@ class Art
         const auto p_key = key[std::get<1>(stack[i - 1]) + parent->GetPrefixLength()];
         parent->UpdateChild(p_key, new_node);
         if (!new_node) {
-          parent->AddDeletedCount(1);  // the empty node has been removed
+          parent->DeleteRecord(p_key);  // the empty node has been removed
         }
         VerIncrement<kInsDelMask>(x_grds[i - 1 - top]);
       }
