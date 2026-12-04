@@ -148,7 +148,8 @@ class Iterator
         const auto& [key, key_len, closed] = *begin_key;
         if (GetKeyLength() == key_len
             && std::memcmp(key_, ConvertToBinaryData(key), key_len) == 0) {
-          ++(*this);
+          Forward();  // skip the begin key without copying its payload
+          MoveToLiveRecord();
         }
       }
       FetchPayload();
