@@ -44,6 +44,10 @@ constexpr size_t kDefaultGCTime = 100;
 /// @brief The default number of worker threads for garbage collection.
 constexpr size_t kDefaultGCThreadNum = 1;
 
+/// @brief The default maximum number of entries assigned to each thread in
+/// bulkloading.
+constexpr size_t kDefaultBulkloadEntriesPerThread = 5'000'000;
+
 /*############################################################################*
  * Global constants
  *############################################################################*/

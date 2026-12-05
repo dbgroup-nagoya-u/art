@@ -114,6 +114,10 @@ constexpr uint64_t kMaxPartialKey = 0xFF;
 /// @brief The number of records for deleting all the records.
 constexpr size_t kRecNum = 1000;
 
+/// @brief The number of entries for each thread in bulkloading (small enough
+/// for testing multi-threaded bulkloading with a few entries).
+constexpr size_t kEntriesPerThread = 16;
+
 /// @brief The number of writer threads for testing concurrency control.
 constexpr size_t kWriterNum = 4;
 
@@ -1901,7 +1905,7 @@ TYPED_TEST(ArtFixture, BulkloadedFixedKeysBehaveAsInsertedOnes)
         entries.emplace_back(key, TestFixture::MakePayload(key));
       }
       typename TestFixture::FixIndex index{};
-      index.Bulkload(entries, thread_num);
+      index.Bulkload(entries, thread_num, 1.0, 1.0, kEntriesPerThread);
 
       for (const auto key : keys) {
         ASSERT_EQ(index.Read(key), TestFixture::MakePayload(key));
@@ -1956,7 +1960,7 @@ TYPED_TEST(ArtFixture, BulkloadedPrefixKeysBehaveAsInsertedOnes)
                            keys[i].size());
     }
     typename TestFixture::VarIndex index{};
-    index.Bulkload(entries, thread_num);
+    index.Bulkload(entries, thread_num, 1.0, 1.0, kEntriesPerThread);
 
     for (const auto& [key, val] : expected) {
       ASSERT_EQ(TestFixture::Read(index, key), TestFixture::MakePayload(val));
@@ -1999,6 +2003,11 @@ TYPED_TEST(ArtFixture, InvalidBulkloadThrowsExceptions)
   // empty entries do not modify the index even if it is not empty
   EXPECT_NO_THROW(index.Bulkload(std::vector<Entry>{}));
   EXPECT_EQ(TestFixture::ScanAll(index).size(), entries.size());
+
+  // the number of entries for each thread must be positive
+  typename TestFixture::FixIndex another{};
+  EXPECT_THROW(another.Bulkload(entries, 1, 1.0, 1.0, 0), std::invalid_argument);
+  EXPECT_TRUE(TestFixture::ScanAll(another).empty());
 }
 
 TEST(ArtBulkloadTest, KeysOverMultipleChunksCanBeBulkloaded)
@@ -2024,10 +2033,37 @@ TEST(ArtBulkloadTest, KeysOverMultipleChunksCanBeBulkloaded)
       entries.emplace_back(keys[i].data(), i, kKeyLen);
     }
     ArtFixLen<char*, uint64_t> index{};
-    index.Bulkload(entries, thread_num);
+    index.Bulkload(entries, thread_num, 1.0, 1.0, kEntriesPerThread);
     for (size_t i = 0; i < kKeyNum; ++i) {
       ASSERT_EQ(index.Read(keys[i].data(), kKeyLen), i);
     }
+  }
+}
+
+TEST(ArtBulkloadTest, SkewedKeysCanBeBulkloadedWithMultipleThreads)
+{
+  // most keys share the first byte, and the others are scattered at the root
+  using Entry = std::tuple<uint64_t, uint64_t>;
+  std::vector<Entry> entries{};
+  for (uint64_t key = 0; key < kRecNum; ++key) {
+    entries.emplace_back(key, key);
+  }
+  for (uint64_t i = 1; i <= 0xFFUL; ++i) {
+    const auto key = i << 56UL;
+    entries.emplace_back(key, key);
+  }
+
+  for (const auto thread_num : {2UL, 3UL, 4UL}) {
+    ArtFixLen<uint64_t, uint64_t> index{};
+    index.Bulkload(entries, thread_num, 1.0, 1.0, kEntriesPerThread);
+    for (const auto& [key, val] : entries) {
+      ASSERT_EQ(index.Read(key), val);
+    }
+    size_t cnt = 0;
+    for (auto iter = index.Scan(); iter; ++iter, ++cnt) {
+      ASSERT_EQ(iter.GetKey(), std::get<0>(entries[cnt]));
+    }
+    ASSERT_EQ(cnt, entries.size());
   }
 }
 

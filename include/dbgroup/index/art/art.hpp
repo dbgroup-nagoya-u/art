@@ -481,15 +481,20 @@ class Art
    * @brief Bulkload specified key/payload pairs.
    *
    * This function constructs a tree from sorted entries in a top-down manner,
-   * so the entries must be unique and sorted in ascending order.
+   * so the entries must be unique and sorted in ascending order. This function
+   * uses only the threads needed to assign at most `entries_per_thread`
+   * entries to each thread.
    *
    * @tparam Entry A container of a key/payload pair.
    * @param entries All entries for bulkload.
-   * @param thread_num The number of threads used for bulkload.
+   * @param thread_num The maximum number of threads used for bulkload.
    * @param leaf_fill Ignored (only for compatibility with other indexes).
    * @param inner_fill Ignored (only for compatibility with other indexes).
-   * @throws std::invalid_argument if the entries have invalid key/payload
-   * lengths or are not sorted without duplicates.
+   * @param entries_per_thread The maximum number of entries assigned to each
+   * thread.
+   * @throws std::invalid_argument if `entries_per_thread` is zero or the
+   * entries have invalid key/payload lengths or are not sorted without
+   * duplicates.
    * @throws std::logic_error if this index is not empty.
    * @note For variable-length payloads, each entry must be a tuple of a key, a
    * payload, the length of the key, and the length of the payload. If an
@@ -502,18 +507,24 @@ class Art
       const std::vector<Entry>& entries,
       const size_t thread_num = 1,
       [[maybe_unused]] const double leaf_fill = 1.0,
-      [[maybe_unused]] const double inner_fill = 1.0)
+      [[maybe_unused]] const double inner_fill = 1.0,
+      const size_t entries_per_thread = kDefaultBulkloadEntriesPerThread)
   {
     static_assert(  //
         !IsVarLenData<Payload>() || std::tuple_size_v<Entry> == 4,
         "Bulkload entries for variable-length payloads must include their "
         "lengths.");
+    VerifyEntriesPerThread(entries_per_thread);
     if (entries.empty()) return;
     VerifyEmptiness();
 
     // copy binary keys because ConvertToBinaryData may reuse its buffer
     auto&& keys = CopyBinaryKeys(entries);
-    auto* root = BuildRecords(entries, keys, 0, entries.size(), 0, 0, thread_num);
+    Workspace ws{};
+    const auto rec_num = entries.size();
+    const auto max_th_num = (rec_num + entries_per_thread - 1) / entries_per_thread;
+    const auto th_num = std::min(thread_num, max_th_num);
+    auto* root = BuildRecords(entries, keys, ws, 0, rec_num, 0, 0, th_num);
     try {
       // GC may allocate a new list for garbage
       gc_->template AddGarbage<NodePage>(root_.load(kRelaxed));
@@ -686,6 +697,32 @@ class Art
   };
 
  private:
+  /*##########################################################################*
+   * Internal types
+   *##########################################################################*/
+
+  using Group = std::tuple<uint8_t, size_t, size_t>;
+
+  /**
+   * @brief A workspace for constructing subtrees in bulkloading.
+   *
+   * Each thread uses its workspace as a stack: a node pushes its groups, child
+   * nodes, and payload records to the ends of the vectors (which have the same
+   * length), constructs its subtrees above them, and then pops them. Since the
+   * vectors keep their capacities, the construction of each node does not
+   * allocate memory for them.
+   */
+  struct Workspace {
+    /// @brief Entry groups (i.e., partial keys and their begin/end positions).
+    std::vector<Group> groups{};
+
+    /// @brief Constructed child nodes.
+    std::vector<Node*> children{};
+
+    /// @brief Constructed payload records.
+    std::vector<Record> records{};
+  };
+
   /*##########################################################################*
    * Internal constants
    *##########################################################################*/
@@ -1460,9 +1497,11 @@ class Art
    * @tparam Entry A container of a key/payload pair.
    * @param entries All entries for bulkload.
    * @param keys The binary keys of the entries.
+   * @param ws A workspace of the current thread.
    * @param begin The begin position of target entries.
    * @param end The end position of target entries.
    * @param depth The length of the key bytes shared by the target entries.
+   * @param thread_num The number of threads for constructing the subtree.
    * @return The root node of the constructed subtree.
    */
   template <class Entry>
@@ -1470,9 +1509,11 @@ class Art
   BuildNode(  //
       const std::vector<Entry>& entries,
       BinaryKeys& keys,
+      Workspace& ws,
       size_t begin,
       const size_t end,
-      const size_t depth) const  //
+      const size_t depth,
+      const size_t thread_num = 1) const  //
       -> Node*
   {
     // a key that ends at the parent's partial key is embedded in the header
@@ -1502,7 +1543,7 @@ class Art
       auto* top = new Node4{first, depth, kMaxPrefixLen};
       Node* child{};
       try {
-        child = BuildNode(entries, keys, begin, end, pos + 1);
+        child = BuildNode(entries, keys, ws, begin, end, pos + 1, thread_num);
       } catch (...) {
         Node::Delete(top);
         throw;
@@ -1510,7 +1551,7 @@ class Art
       top->InsertRecord(part_key, child);
       node = top;
     } else {
-      node = BuildRecords(entries, keys, begin, end, depth, len);
+      node = BuildRecords(entries, keys, ws, begin, end, depth, len, thread_num);
     }
 
     if (has_header) {
@@ -1530,6 +1571,7 @@ class Art
    * @tparam Entry A container of a key/payload pair.
    * @param entries All entries for bulkload.
    * @param keys The binary keys of the entries.
+   * @param ws A workspace of the current thread.
    * @param begin The begin position of target entries.
    * @param end The end position of target entries.
    * @param depth The begin position of the prefix of a node.
@@ -1542,6 +1584,7 @@ class Art
   BuildRecords(  //
       const std::vector<Entry>& entries,
       BinaryKeys& keys,
+      Workspace& ws,
       const size_t begin,
       const size_t end,
       const size_t depth,
@@ -1549,115 +1592,152 @@ class Art
       const size_t thread_num = 1) const  //
       -> Node*
   {
-    // group the entries by their partial keys
+    // push the groups of the entries (i.e., their partial keys) to the workspace
     const auto pos = depth + pfx_len;
-    std::vector<std::tuple<uint8_t, size_t, size_t>> groups{};
+    const auto base = ws.groups.size();
     for (size_t i = begin; i < end; ++i) {
       const auto part_key = keys.Get(i)[pos];
-      if (i == begin || part_key != std::get<0>(groups.back())) {
-        groups.emplace_back(part_key, i, i + 1);
+      if (i == begin || part_key != std::get<0>(ws.groups.back())) {
+        ws.groups.emplace_back(part_key, i, i + 1);
       } else {
-        std::get<2>(groups.back()) = i + 1;
+        std::get<2>(ws.groups.back()) = i + 1;
       }
     }
+    const auto num = ws.groups.size() - base;
+    ws.children.resize(base + num, nullptr);
+    ws.records.resize(base + num);
 
     // create a node before building subtrees because they consume keys
-    std::vector<Node*> children(groups.size(), nullptr);
-    std::vector<Record> records(groups.size());
-    auto* node = CreateNode(groups.size(), keys.Get(begin), depth, pfx_len);
+    auto* node = CreateNode(num, keys.Get(begin), depth, pfx_len);
 
     // construct records (in parallel if required)
     try {
-      BuildChildren(entries, keys, groups, pos, thread_num, children, records);
+      BuildChildren(entries, keys, ws, base, pos, thread_num);
     } catch (...) {
       // release the subtrees and payloads constructed so far
-      for (auto* child : children) {
-        if (child) {
+      for (size_t i = base; i < base + num; ++i) {
+        if (auto* child = ws.children[i]; child) {
           DeleteTree(child);
         }
+        ws.records[i].ReleasePayload();
       }
-      for (auto&& record : records) {
-        record.ReleasePayload();
-      }
+      PopWorkspace(ws, base);
       Node::Delete(node);
       throw;
     }
 
     // insert the records into the node
-    for (size_t i = 0; i < groups.size(); ++i) {
-      const auto part_key = std::get<0>(groups[i]);
-      if (children[i]) {
-        node->InsertRecord(part_key, children[i]);
+    for (size_t i = base; i < base + num; ++i) {
+      const auto part_key = std::get<0>(ws.groups[i]);
+      if (auto* child = ws.children[i]; child) {
+        node->InsertRecord(part_key, child);
       } else {
-        node->InsertRecord(part_key, records[i]);
+        node->InsertRecord(part_key, ws.records[i]);
       }
     }
+    PopWorkspace(ws, base);
     return node;
   }
 
   /**
    * @brief Construct the child nodes and payload records of a node.
    *
-   * If `thread_num` is greater than one, this function constructs them with
-   * multiple threads. If any thread throws an exception, this function
-   * rethrows it after all the threads finish. Note that the records
-   * constructed so far remain in the given vectors so that a caller can
-   * release them.
+   * If `thread_num` is greater than one, this function distributes the threads
+   * to the groups in proportion to their numbers of entries: the k-th thread
+   * begins at the `k * total / thread_num`-th entry, and each group receives
+   * the threads beginning in it. A group with threads starts a task, which
+   * also constructs the following groups without threads sequentially, and
+   * builds its subtree with the received threads (i.e., nested parallelism).
+   * The calling thread runs the first task, and worker threads run the others,
+   * so at most `thread_num` threads run at once. If any thread throws an
+   * exception, this function rethrows it after all the threads finish. Note
+   * that the records constructed so far remain in the workspace so that a
+   * caller can release them.
+   *
+   * The groups of a node are the elements of the workspace from a given base
+   * position to the end, and this function writes the constructed child nodes
+   * and payload records to the same positions. Each task constructs subtrees
+   * with its own workspace, so worker threads never resize the given one.
    *
    * @tparam Entry A container of a key/payload pair.
    * @param entries All entries for bulkload.
    * @param keys The binary keys of the entries.
-   * @param groups Entry groups (i.e., partial keys and their begin/end
-   * positions).
+   * @param ws A workspace of the current thread.
+   * @param base The position of the first group in the workspace.
    * @param pos The position of the partial keys in the binary keys.
    * @param thread_num The number of threads for constructing subtrees.
-   * @param children The output vector of child nodes.
-   * @param records The output vector of payload records.
    */
   template <class Entry>
   void
   BuildChildren(  //
       const std::vector<Entry>& entries,
       BinaryKeys& keys,
-      const std::vector<std::tuple<uint8_t, size_t, size_t>>& groups,
+      Workspace& ws,
+      const size_t base,
       const size_t pos,
-      const size_t thread_num,
-      std::vector<Node*>& children,
-      std::vector<Record>& records) const
+      const size_t thread_num) const
   {
-    auto build = [&](const size_t id, const size_t step) {
-      for (size_t i = id; i < groups.size(); i += step) {
-        const auto [part_key, g_begin, g_end] = groups[i];
+    // construct the groups in [first, last) using threads for the first one
+    auto build = [&](Workspace& sub_ws, const size_t first, const size_t last,
+                     const size_t th_num) {
+      for (size_t i = first; i < last; ++i) {
+        // copy the group because building subtrees may resize the workspace
+        const auto [part_key, g_begin, g_end] = ws.groups[i];
         if (g_end - g_begin == 1 && keys.GetLength(g_begin) == pos + 1) {
-          records[i] = MakePayloadRecord(entries, keys, g_begin);
+          ws.records[i] = MakePayloadRecord(entries, keys, g_begin);
         } else {
-          children[i] = BuildNode(entries, keys, g_begin, g_end, pos + 1);
+          const auto num = (i == first) ? th_num : 1;
+          auto* child = BuildNode(entries, keys, sub_ws, g_begin, g_end, pos + 1, num);
+          ws.children[i] = child;
         }
       }
     };
-    if (thread_num <= 1 || groups.size() <= 1) {
-      build(0, 1);
+    const auto end = ws.groups.size();
+    if (thread_num <= 1) {
+      build(ws, base, end, 1);
       return;
     }
 
-    // construct subtrees with worker threads
-    const auto worker_num = std::min(thread_num, groups.size());
-    std::vector<std::exception_ptr> errors(worker_num);
+    // divide the groups into tasks (i.e., the first/last groups and threads)
+    const auto begin = std::get<1>(ws.groups[base]);
+    const auto total = std::get<2>(ws.groups.back()) - begin;
+    std::vector<std::tuple<size_t, size_t, size_t>> tasks{};
+    for (size_t i = base, k = 0; i < end; ++i) {
+      size_t th_num = 0;
+      while (k < thread_num && begin + (k * total / thread_num) < std::get<2>(ws.groups[i])) {
+        ++th_num;
+        ++k;
+      }
+      if (th_num > 0) {
+        tasks.emplace_back(i, i + 1, th_num);
+      } else {
+        std::get<1>(tasks.back()) = i + 1;
+      }
+    }
+
+    // run the tasks with worker threads and the calling thread
+    std::vector<std::exception_ptr> errors(tasks.size());
     std::vector<std::thread> workers{};
+    auto run = [&](const size_t id) {
+      try {
+        const auto [first, last, th_num] = tasks[id];
+        Workspace sub_ws{};
+        build(sub_ws, first, last, th_num);
+      } catch (...) {
+        errors[id] = std::current_exception();
+      }
+    };
     std::exception_ptr error{};
     try {
-      workers.reserve(worker_num);
-      for (size_t id = 0; id < worker_num; ++id) {
-        workers.emplace_back([&, id] {
-          try {
-            build(id, worker_num);
-          } catch (...) {
-            errors[id] = std::current_exception();
-          }
-        });
+      workers.reserve(tasks.size() - 1);
+      for (size_t id = 1; id < tasks.size(); ++id) {
+        workers.emplace_back(run, id);
       }
     } catch (...) {
       error = std::current_exception();  // failed to create a thread
+    }
+    if (!error) {
+      run(0);
     }
 
     for (auto&& worker : workers) {
@@ -1671,6 +1751,22 @@ class Art
     if (error) {
       std::rethrow_exception(error);
     }
+  }
+
+  /**
+   * @brief Pop the elements of a node from a given workspace.
+   *
+   * @param ws A target workspace.
+   * @param base The position of the first element of the node.
+   */
+  static void
+  PopWorkspace(  //
+      Workspace& ws,
+      const size_t base) noexcept
+  {
+    ws.groups.resize(base);
+    ws.children.resize(base);
+    ws.records.resize(base);
   }
 
   /**
@@ -1739,6 +1835,22 @@ class Art
       component::ThrowInvalidArgument("The garbage collector must not be nullptr.");
     }
     return gc;
+  }
+
+  /**
+   * @brief Check whether a given number of entries for each thread is valid.
+   *
+   * @param entries_per_thread The maximum number of entries assigned to each
+   * thread in bulkloading.
+   * @throws std::invalid_argument if the number is zero.
+   */
+  static void
+  VerifyEntriesPerThread(  //
+      const size_t entries_per_thread)
+  {
+    if (entries_per_thread == 0) [[unlikely]] {
+      component::ThrowInvalidArgument("The number of entries for each thread must be positive.");
+    }
   }
 
   /**

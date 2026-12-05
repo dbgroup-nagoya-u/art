@@ -150,6 +150,14 @@ IsVarLenData<char*>() noexcept  //
 namespace art::test
 {
 /*############################################################################*
+ * Global constants
+ *############################################################################*/
+
+/// @brief The number of entries for each thread in bulkloading (small enough
+/// for testing multi-threaded bulkloading with a few entries).
+constexpr size_t kEntriesPerThread = 16;
+
+/*############################################################################*
  * Test definitions
  *############################################################################*/
 
@@ -202,7 +210,7 @@ TEST(BulkloadFailureTest, FailedBulkloadKeepsIndexEmptyAndReleasesMemory)
       fail_at = target;
       auto failed = false;
       try {
-        index.Bulkload(entries, thread_num);
+        index.Bulkload(entries, thread_num, 1.0, 1.0, kEntriesPerThread);
       } catch (const std::bad_alloc&) {
         failed = true;
       }
@@ -216,7 +224,7 @@ TEST(BulkloadFailureTest, FailedBulkloadKeepsIndexEmptyAndReleasesMemory)
 
       // the index remains empty and usable
       ASSERT_EQ(index.MemoryUsage(), empty_usage) << "failed at: " << target;
-      index.Bulkload(entries, thread_num);
+      index.Bulkload(entries, thread_num, 1.0, 1.0, kEntriesPerThread);
       verify(index);
     }
   }
