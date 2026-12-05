@@ -340,7 +340,7 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload, Lock>
    * @return An iterator that indicates the position of a search key.
    */
   [[nodiscard]]
-  constexpr auto
+  auto
   GetIterator(  //
       const uint8_t part_key,
       const bool closed) const noexcept  //
@@ -353,7 +353,7 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload, Lock>
    * @return An iterator that indicates a header of the node.
    */
   [[nodiscard]]
-  constexpr auto
+  auto
   GetEmptyIterator() const noexcept  //
       -> Iterator
   {
@@ -365,7 +365,7 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload, Lock>
    *##########################################################################*/
 
   [[nodiscard]]
-  constexpr auto
+  auto
   begin() const noexcept  //
       -> Iterator
   {
@@ -373,7 +373,7 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload, Lock>
   }
 
   [[nodiscard]]
-  constexpr auto
+  auto
   end() const noexcept  //
       -> Iterator
   {
@@ -396,7 +396,7 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload, Lock>
      *
      * @param node A node to be scanned.
      */
-    explicit constexpr Iterator(  //
+    explicit Iterator(  //
         const Node4* node) noexcept
         : node_{node}
         , pos_{-1}
@@ -411,7 +411,7 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload, Lock>
      * @param node A node to be scanned.
      * @param pos An initial position of this iterator.
      */
-    constexpr Iterator(  //
+    Iterator(  //
         const Node4* node,
         const size_t pos) noexcept
         : node_{node}
@@ -432,7 +432,7 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload, Lock>
      * @param part_key A search key for indicating a begin position.
      * @param closed A flag for indicating a closed-interval.
      */
-    constexpr Iterator(  //
+    Iterator(  //
         const Node4* node,
         const uint8_t part_key,
         const bool closed) noexcept

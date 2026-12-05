@@ -39,7 +39,7 @@ namespace dbgroup::index::art::component
  * @brief The type of nodes.
  *
  */
-enum NodeType : uint32_t {
+enum NodeType : uint16_t {
   kNode4,
   kNode16,
   kNode48,
@@ -69,6 +69,12 @@ constexpr size_t kShrink256 = 37;
 
 /// @brief The number of bits for representing node levels.
 constexpr size_t kLevelBitNum = 14;
+
+/// @brief The number of bits for representing the number of records in nodes.
+constexpr size_t kRecCountBitNum = 9;
+
+/// @brief The number of bits for representing the number of deleted records.
+constexpr size_t kDelCountBitNum = 6;
 
 /// @brief The maximum length of compressed prefixes embedded in node headers.
 constexpr size_t kMaxPrefixLen = 7;

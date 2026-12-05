@@ -18,6 +18,7 @@
 #define ART_DBGROUP_INDEX_ART_COMPONENT_NODE_HEADER_HPP_
 
 // C++ standard libraries
+#include <atomic>
 #include <bit>
 #include <cassert>
 #include <cstddef>
@@ -106,10 +107,8 @@ class NodeHeader
       , prefix_{orig_node->prefix_}
       , payload_{orig_node->payload_}
       , node_type_{type}
-      , is_removed_{0}
-      , record_count_{0}
-      , deleted_count_{0}
       , level_{orig_node->level_}
+      , status_{}
       , keys_{}
   {
   }
@@ -131,10 +130,8 @@ class NodeHeader
       , prefix_{}
       , payload_{}
       , node_type_{type}
-      , is_removed_{0}
-      , record_count_{0}
-      , deleted_count_{0}
-      , level_{static_cast<uint32_t>(offset) + static_cast<uint32_t>(match_len)}
+      , level_{static_cast<uint16_t>(offset + match_len)}
+      , status_{}
       , keys_{}
   {
     // set a key prefix
@@ -159,7 +156,7 @@ class NodeHeader
    * compares the number of live records with the capacity.
    */
   [[nodiscard]]
-  constexpr auto
+  auto
   HasCapacity() const noexcept  //
       -> bool
   {
@@ -190,7 +187,7 @@ class NodeHeader
    * which is less than the capacity of the smaller nodes.
    */
   [[nodiscard]]
-  constexpr auto
+  auto
   CanShrink(  //
       const size_t del_num = 0,
       const bool del_hdr = false) const noexcept  //
@@ -223,7 +220,7 @@ class NodeHeader
    * `kMaxPrefixLen` bytes.
    */
   [[nodiscard]]
-  constexpr auto
+  auto
   CanMerge(  //
       const size_t del_num = 0,
       const bool del_hdr = false) const noexcept  //
@@ -248,11 +245,11 @@ class NodeHeader
    * @return The number of records in this node (includes deleted ones).
    */
   [[nodiscard]]
-  constexpr auto
+  auto
   GetRecordCount() const noexcept  //
       -> size_t
   {
-    return record_count_;
+    return StatusRef().load(kAcquire).record_count;
   }
 
   /**
@@ -260,22 +257,23 @@ class NodeHeader
    * @retval false otherwise.
    */
   [[nodiscard]]
-  constexpr auto
+  auto
   IsRemoved() const noexcept  //
       -> bool
   {
-    return is_removed_ != 0;
+    return StatusRef().load(kAcquire).is_removed != 0;
   }
 
   /**
    * @return The number of live records in this node.
    */
   [[nodiscard]]
-  constexpr auto
+  auto
   GetLiveRecordCount() const noexcept  //
       -> size_t
   {
-    return record_count_ - deleted_count_;
+    const auto status = StatusRef().load(kAcquire);  // read both the numbers at once
+    return status.record_count - status.deleted_count;
   }
 
   /**
@@ -356,10 +354,10 @@ class NodeHeader
    * @brief Mark this node as removed from a tree.
    *
    */
-  constexpr void
+  void
   SetRemoved() noexcept
   {
-    is_removed_ = 1;
+    UpdateStatus([](Status& status) { status.is_removed = 1; });
   }
 
   /**
@@ -371,15 +369,17 @@ class NodeHeader
    *
    * @param diff The difference of the number of deleted records.
    */
-  constexpr void
+  void
   AddDeletedCount(  //
       const int64_t diff) noexcept
   {
-    if (GetNodeType() == kNode256) {
-      record_count_ -= diff;
-    } else {
-      deleted_count_ += diff;
-    }
+    UpdateStatus([&](Status& status) {
+      if (GetNodeType() == kNode256) {
+        status.record_count -= diff;
+      } else {
+        status.deleted_count += diff;
+      }
+    });
   }
 
   /**
@@ -1378,13 +1378,72 @@ class NodeHeader
    * @brief Increment the number of records in this node.
    *
    */
-  constexpr void
+  void
   AddRecordCount() noexcept
   {
-    ++record_count_;
+    UpdateStatus([](Status& status) { ++status.record_count; });
   }
 
  private:
+  /*##########################################################################*
+   * Internal types
+   *##########################################################################*/
+
+  /**
+   * @brief The numbers of records and a removed flag in a node.
+   *
+   * These values are packed into one word so that writers can update them at
+   * once and readers can read them consistently via `std::atomic_ref`.
+   */
+  struct alignas(sizeof(uint16_t)) Status {
+    /// @brief The number of records (includes deleted ones) in a node.
+    uint16_t record_count : kRecCountBitNum;
+
+    /// @brief The number of deleted records.
+    uint16_t deleted_count : kDelCountBitNum;
+
+    /// @brief A flag for indicating a node has been removed.
+    uint16_t is_removed : 1;
+  };
+
+  /*##########################################################################*
+   * Internal utilities
+   *##########################################################################*/
+
+  /**
+   * @return An atomic reference to the status of this node.
+   * @note All the accesses to the status must be done via this function.
+   */
+  [[nodiscard]]
+  auto
+  StatusRef() const noexcept  //
+      -> std::atomic_ref<Status>
+  {
+    return std::atomic_ref{status_};
+  }
+
+  /**
+   * @brief Update the status of this node with a given function.
+   *
+   * Since only the owner of an exclusive lock (or the creator of an
+   * unpublished node) modifies the status, this function does not need any
+   * read-modify-write instruction. The release store publishes the
+   * modifications of records before it.
+   *
+   * @tparam Func A function type for modifying a given status.
+   * @param func A function for modifying a given status.
+   */
+  template <class Func>
+  void
+  UpdateStatus(  //
+      const Func& func) noexcept
+  {
+    auto ref = StatusRef();
+    auto status = ref.load(kRelaxed);
+    func(status);
+    ref.store(status, kRelease);
+  }
+
   /*##########################################################################*
    * Static assertions
    *##########################################################################*/
@@ -1392,6 +1451,16 @@ class NodeHeader
   static_assert(  //
       sizeof(Lock) <= kWordSize,
       "A lock must be embedded into one word of node headers.");
+
+  // the status must not have padding bits (i.e., compare-and-swap operations
+  // can compare statuses by their values)
+  static_assert(sizeof(Status) == sizeof(uint16_t));
+  static_assert(kRecCountBitNum + kDelCountBitNum + 1 == 8 * sizeof(Status));
+  static_assert(std::atomic_ref<Status>::is_always_lock_free);
+
+  // the status must represent the numbers of records in any node
+  static_assert(k256 < (1UL << kRecCountBitNum));
+  static_assert(k48 < (1UL << kDelCountBitNum));
 
   /*##########################################################################*
    * Internal member variables
@@ -1409,19 +1478,15 @@ class NodeHeader
   Container payload_;
 
   /// @brief The type of this node.
-  uint32_t node_type_ : 2;
-
-  /// @brief A flag for indicating this node has been removed.
-  uint32_t is_removed_ : 1;
-
-  /// @brief The number of records (includes deleted ones) in this node.
-  uint32_t record_count_ : 9;
-
-  /// @brief The number of deleted records.
-  uint32_t deleted_count_ : 6;
+  uint16_t node_type_ : 2;
 
   /// @brief The level of this node in an entire tree.
-  uint32_t level_ : kLevelBitNum;
+  uint16_t level_ : kLevelBitNum;
+
+  /// @brief The status of this node (accessed only via `StatusRef`).
+  /// @note This member is not a bit-field so that it is a separate memory
+  /// location from the immutable bit-fields above.
+  alignas(std::atomic_ref<Status>::required_alignment) mutable Status status_;
 
  protected:
   /*##########################################################################*
