@@ -78,32 +78,6 @@ class Iterator
   using NodeIter = component::NodeIterator<Payload, Lock>;
   using NodeSnapshot = component::NodeSnapshot<Payload, Lock>;
 
-  /*##########################################################################*
-   * Internal types
-   *##########################################################################*/
-
-  /**
-   * @brief A node snapshot, an iterator over it, and its relation to the end
-   * key.
-   *
-   */
-  struct Level {
-    /// @brief A snapshot of a node.
-    NodeSnapshot snapshot;
-
-    /// @brief An iterator over the snapshot.
-    NodeIter iter;
-
-    /// @brief A flag for indicating the node is on the path of the end key
-    /// (i.e., the preceding partial keys match the end key).
-    bool on_end_path;
-
-    /// @brief The source node of the snapshot.
-    Node* node;
-  };
-
-  using IterStack = std::vector<Level>;
-
  public:
   /*##########################################################################*
    * Public constructors and assignment operators
@@ -290,6 +264,32 @@ class Iterator
   }
 
  private:
+  /*##########################################################################*
+   * Internal types
+   *##########################################################################*/
+
+  /**
+   * @brief A node snapshot, an iterator over it, and its relation to the end
+   * key.
+   *
+   */
+  struct Level {
+    /// @brief A snapshot of a node.
+    NodeSnapshot snapshot;
+
+    /// @brief An iterator over the snapshot.
+    NodeIter iter;
+
+    /// @brief A flag for indicating the node is on the path of the end key
+    /// (i.e., the preceding partial keys match the end key).
+    bool on_end_path;
+
+    /// @brief The source node of the snapshot.
+    Node* node;
+  };
+
+  using IterStack = std::vector<Level>;
+
   /*##########################################################################*
    * Internal constants
    *##########################################################################*/
