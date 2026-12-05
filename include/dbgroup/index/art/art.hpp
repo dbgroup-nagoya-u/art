@@ -781,7 +781,7 @@ class Art
           record.ReleasePayload();  // child nodes have already been released
         }
       });
-      n->GetPayloadRef().Clear();
+      n->GetPayloadRef().Load().ReleasePayload();
       Node::Delete(n);
     });
   }
@@ -1476,10 +1476,10 @@ class Art
       if (!x_grd) return false;
       auto* new_node = create();
       if (record.HasPayload()) {
-        // the existing key is a prefix of the new key, so move its payload
-        // into the header of the new child
+        // the existing key is a prefix of the new key, so copy its payload into
+        // the header of the new child (the record is overwritten by the child
+        // at once, so that readers always find the payload)
         new_node->GetPayloadRef().Move(record.Load());
-        record.Move(Record{});
       } else {
         // there is a deleted record, so reuse it
         node->AddDeletedCount(-1);

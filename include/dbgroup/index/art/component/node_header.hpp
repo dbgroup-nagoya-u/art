@@ -1271,7 +1271,10 @@ class NodeHeader
     /**
      * @brief Set a given node pointer into the record.
      *
-     * If the record contains a payload, this function releases it.
+     * This function overwrites the record by one store, so readers see either
+     * the previous record or the given child. Thus, a payload in the record
+     * must be moved elsewhere (e.g., into the header of the child) in advance
+     * because readers may still access it.
      *
      * @param child A node pointer to be stored (nullptr clears the record).
      */
@@ -1279,9 +1282,6 @@ class NodeHeader
     SetChild(  //
         const NodeHeader* child) noexcept
     {
-      if (HasPayload()) {
-        container_->ReleasePayload();
-      }
       container_->SetChild(child);
     }
 
@@ -1320,20 +1320,10 @@ class NodeHeader
     }
 
     /**
-     * @brief Clear the record and release its payload if it exists.
-     *
-     */
-    void
-    Clear() noexcept
-    {
-      SetChild(nullptr);
-    }
-
-    /**
      * @brief Clear the record and retire its payload via garbage collection.
      *
-     * Different from `Clear`, this function does not release the payload
-     * immediately because concurrent readers may refer to it.
+     * This function does not release the payload immediately because
+     * concurrent readers may refer to it.
      *
      * @tparam GC A class of garbage collectors.
      * @param gc A garbage collector for retiring the payload.
