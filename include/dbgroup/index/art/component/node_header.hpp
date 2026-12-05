@@ -102,15 +102,15 @@ class NodeHeader
   constexpr NodeHeader(  //
       const NodeType type,
       const NodeHeader* orig_node) noexcept
-      : node_type_{type}
+      : lock_{}
+      , prefix_{orig_node->prefix_}
+      , payload_{orig_node->payload_}
+      , node_type_{type}
       , is_removed_{0}
       , record_count_{0}
       , deleted_count_{0}
       , level_{orig_node->level_}
       , keys_{}
-      , lock_{}
-      , prefix_{orig_node->prefix_}
-      , payload_{orig_node->payload_}
   {
   }
 
@@ -127,15 +127,15 @@ class NodeHeader
       const uint8_t* key,
       const size_t offset,
       const size_t match_len) noexcept
-      : node_type_{type}
+      : lock_{}
+      , prefix_{}
+      , payload_{}
+      , node_type_{type}
       , is_removed_{0}
       , record_count_{0}
       , deleted_count_{0}
       , level_{static_cast<uint32_t>(offset) + static_cast<uint32_t>(match_len)}
       , keys_{}
-      , lock_{}
-      , prefix_{}
-      , payload_{}
   {
     // set a key prefix
     prefix_.length = match_len;
@@ -1397,6 +1397,17 @@ class NodeHeader
    * Internal member variables
    *##########################################################################*/
 
+  /// @brief A lock for concurrency control (the first word of headers).
+  /// @note This member is not initialized by the default constructor so that
+  /// nodes remain trivially default constructible.
+  Lock lock_;
+
+  /// @brief A compressed key.
+  CompressedKey prefix_;
+
+  /// @brief An embedded payload.
+  Container payload_;
+
   /// @brief The type of this node.
   uint32_t node_type_ : 2;
 
@@ -1413,23 +1424,14 @@ class NodeHeader
   uint32_t level_ : kLevelBitNum;
 
  protected:
-  // Node4 places its keys in the rest of the first word of headers (note that
-  // non-static members are laid out in declaration order)
+  /*##########################################################################*
+   * Internal member variables for subclasses
+   *##########################################################################*/
 
   /// @brief A key region for Node4.
+  /// @note Node4 places its keys in the rest of the last word of headers
+  /// (non-static members are laid out in declaration order).
   uint8_t keys_[k4];
-
- private:
-  /// @brief A lock for concurrency control (the second word of headers).
-  /// @note This member is not initialized by the default constructor so that
-  /// nodes remain trivially default constructible.
-  Lock lock_;
-
-  /// @brief A compressed key.
-  CompressedKey prefix_;
-
-  /// @brief An embedded payload.
-  Container payload_;
 };
 
 }  // namespace dbgroup::index::art::component
