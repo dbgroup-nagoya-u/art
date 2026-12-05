@@ -64,7 +64,7 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload, Lock>
   using Node::AddRecordCount;
   using Node::GetLiveRecordCount;
   using Node::GetRecordCount;
-  using Node::HasCapacity;
+  using Node::HasFreeSlot;
   using Node::keys_;
 
  public:
@@ -243,8 +243,9 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload, Lock>
   /**
    * @brief Insert a given key and payload pair into this node.
    *
-   * If all the slots have been used, this function reuses the slot of a
-   * deleted record. Note that this function does not check key's uniqueness.
+   * This function uses the next unused slot, and the slots of deleted records
+   * are not reused because readers may access them concurrently. Note that
+   * this function does not check key's uniqueness.
    *
    * @param key A partial key to be inserted.
    * @param payload A child node or a payload record to be inserted.
@@ -255,24 +256,13 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload, Lock>
       const uint8_t key,
       const T& payload) noexcept
   {
-    assert(HasCapacity());
+    assert(HasFreeSlot());
 
-    const auto rec_num = GetRecordCount();
-    if (rec_num < k4) {
-      keys_[rec_num] = key;
-      GetRecordRef(rec_num).Store(payload);
-      AddRecordCount();
-      return;
-    }
-
-    // all the slots have been used, so reuse the slot of a deleted record
-    for (size_t i = 0; i < rec_num; ++i) {
-      if (!GetRecord(i).IsEmpty()) continue;
-      keys_[i] = key;
-      GetRecordRef(i).Store(payload);
-      AddDeletedCount(-1);
-      return;
-    }
+    // publish the record by incrementing the number of records
+    const auto pos = GetRecordCount();
+    keys_[pos] = key;
+    GetRecordRef(pos).Store(payload);
+    AddRecordCount();
   }
 
   /**
@@ -298,9 +288,8 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload, Lock>
   /**
    * @brief Mark the record with a given key as deleted.
    *
-   * The partial key remains in this node, so inserting the same key reuses the
-   * slot. Inserting another key reuses the slot if all the slots have been
-   * used (see `InsertRecord`).
+   * The partial key remains in this node, so only inserting the same key
+   * reuses the slot.
    *
    * @param key The partial key of a deleted record.
    */

@@ -1043,9 +1043,8 @@ class Art
         continue;
       }
       if (!record.HasChild()) {
-        // a record has been deleted, so reuse it (note that Node16 and Node48
-        // remove the keys of deleted records, so they insert the key as a new
-        // record)
+        // a record has been deleted, so reuse its slot (the partial keys of
+        // deleted records remain in nodes)
         auto x_grd = grd.TryLockX(kInsDelMask);
         if (!x_grd) continue;
         rec_ref.SetPayload(gc, src, pay_len);
@@ -1191,9 +1190,11 @@ class Art
   /**
    * @brief Insert a new record into the last node in a given stack.
    *
-   * If the node is full, this function swaps it for a new node with more
-   * capacity. In this case, the parent node (or the root pointer) is also
-   * updated, so the parent node is locked before the target node.
+   * If the node has no unused slot, this function swaps it for a new node
+   * without deleted records (i.e., a compacted copy) or with more capacity
+   * (i.e., an expanded node). In this case, the parent node (or the root
+   * pointer) is also updated, so the parent node is locked before the target
+   * node.
    *
    * @tparam Func A class of functions for creating a record to be inserted.
    * @param stack A stack of traversed nodes.
@@ -1214,7 +1215,7 @@ class Art
       -> bool
   {
     auto& [node, offset, grd, ver] = stack.back();
-    if (node->HasCapacity()) {
+    if (node->HasFreeSlot()) {
       auto x_grd = grd.TryLockX(kInsDelMask);
       if (!x_grd) return false;
       node->InsertRecord(part_key, create());
@@ -1222,7 +1223,7 @@ class Art
       return true;
     }
 
-    // the node is full, so lock the parent node to swap the node
+    // the node has no unused slot, so lock the parent node to swap the node
     Node* parent{};
     size_t p_key_pos{};
     XGuard p_x_grd{};
@@ -1239,8 +1240,10 @@ class Art
       return false;
     }
 
-    // create an expanded node with a new record before publishing it
-    auto* new_node = node->Expand();
+    // create a compacted or expanded node with a new record before publishing
+    // it (note that the slots of deleted records cannot be reused for other
+    // keys because readers may access them concurrently)
+    auto* new_node = node->HasCapacity() ? node->Copy() : node->Expand();
     new_node->InsertRecord(part_key, create());
 
     // apply the changes to the tree
@@ -1248,7 +1251,7 @@ class Art
       parent->UpdateChild(key[p_key_pos], new_node);
       VerIncrement<kInsDelMask>(p_x_grd);
     } else {
-      root_.store(new_node, kRelease);  // the root node has been expanded
+      root_.store(new_node, kRelease);  // the root node has been swapped
     }
     node->SetRemoved();
     VerIncrement<kSMOMask>(x_grd);

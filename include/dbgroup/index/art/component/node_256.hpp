@@ -60,7 +60,7 @@ class alignas(kCacheLineSize) Node256 : public NodeHeader<Payload, Lock>
   using Node::AddDeletedCount;
   using Node::AddRecordCount;
   using Node::GetLiveRecordCount;
-  using Node::HasCapacity;
+  using Node::HasFreeSlot;
 
  public:
   /*##########################################################################*
@@ -205,7 +205,7 @@ class alignas(kCacheLineSize) Node256 : public NodeHeader<Payload, Lock>
       const uint8_t key,
       const T& payload) noexcept
   {
-    assert(HasCapacity());
+    assert(HasFreeSlot());
 
     GetRecordRef(key).Store(payload);
     AddRecordCount();

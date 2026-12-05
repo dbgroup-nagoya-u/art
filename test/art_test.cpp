@@ -1469,7 +1469,7 @@ TYPED_TEST(ArtFixture, DeletedKeysCanBeInsertedAgainInAnyOrderInEachNodeType)
   }
 }
 
-TYPED_TEST(ArtFixture, DeletedSlotsAreReusedForNewKeysInEachNodeType)
+TYPED_TEST(ArtFixture, NodesWithoutUnusedSlotsAreCompactedForNewKeysInEachNodeType)
 {
   // Node256 does not leave deleted records
   for (const size_t cap : {k4, k16, component::k48}) {
@@ -1480,7 +1480,8 @@ TYPED_TEST(ArtFixture, DeletedSlotsAreReusedForNewKeysInEachNodeType)
       EXPECT_FALSE(expected.Insert(key + 1, TestFixture::MakePayload(key + 1))) << "cap: " << cap;
     }
 
-    // a new key reuses the slot of a deleted record without expanding the node
+    // the slot of a deleted record is not reused for another key, so a new key
+    // compacts the node (i.e., copies its live records) instead of expanding it
     EXPECT_EQ(index.Delete(0), TestFixture::MakePayload(0)) << "cap: " << cap;
     EXPECT_FALSE(index.Insert(cap, TestFixture::MakePayload(cap))) << "cap: " << cap;
     EXPECT_EQ(index.MemoryUsage(), expected.MemoryUsage()) << "cap: " << cap;

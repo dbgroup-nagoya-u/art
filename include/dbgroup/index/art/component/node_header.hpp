@@ -150,10 +150,37 @@ class NodeHeader
    *##########################################################################*/
 
   /**
-   * @retval true if this node has free space for a new record.
+   * @retval true if this node has an unused slot for a new key.
    * @retval false otherwise.
-   * @note Since the slots of deleted records are reused, this function
-   * compares the number of live records with the capacity.
+   * @note Since readers may access the slots of deleted records concurrently,
+   * Node4/16/48 reuse them only for the same keys. Thus, this function
+   * compares the number of records including deleted ones with the capacity.
+   * Node256 has a slot for each key, and its number of records does not
+   * include deleted ones (see `AddDeletedCount`).
+   */
+  [[nodiscard]]
+  auto
+  HasFreeSlot() const noexcept  //
+      -> bool
+  {
+    const auto rec_num = GetRecordCount();
+    switch (GetNodeType()) {
+      case kNode4:
+        return rec_num < k4;
+      case kNode16:
+        return rec_num < k16;
+      case kNode48:
+        return rec_num < k48;
+      case kNode256:
+      default:
+        return rec_num < k256;
+    }
+  }
+
+  /**
+   * @retval true if this node can retain a new record (i.e., a copy of this
+   * node without deleted records has an unused slot).
+   * @retval false otherwise.
    */
   [[nodiscard]]
   auto
@@ -613,7 +640,9 @@ class NodeHeader
    * Since a published node never changes its prefix (i.e., the snapshots of
    * its parent remain consistent with it), modifying a prefix (e.g., splitting
    * or merging nodes) requires a copy of the node. The copy has the same type,
-   * prefix, live records, and header payload.
+   * prefix, live records, and header payload, but it does not have deleted
+   * records, so this function also compacts a node whose slots have been used
+   * up.
    *
    * @return A copied node.
    */

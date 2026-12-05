@@ -75,7 +75,7 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
   using Node::AddRecordCount;
   using Node::GetLiveRecordCount;
   using Node::GetRecordCount;
-  using Node::HasCapacity;
+  using Node::HasFreeSlot;
 
  public:
   /*##########################################################################*
@@ -113,7 +113,6 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
       const size_t match_len) noexcept
       : Node{kNode16, key, offset, match_len}
       , keys_{}
-      , used_{0}
       , containers_{}
   {
   }
@@ -129,7 +128,6 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
       const Orig* orig_node) noexcept
       : Node{kNode16, orig_node}
       , keys_{}
-      , used_{0}
       , containers_{}
   {
     for (auto [key, payload] : *orig_node) {
@@ -213,9 +211,9 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
   /**
    * @brief Insert a given key and payload pair into this node.
    *
-   * This function uses the first empty slot (i.e., reuses the slot of a
-   * deleted record if it exists). Note that this function does not check
-   * key's uniqueness.
+   * This function uses the next unused slot, and the slots of deleted records
+   * are not reused because readers may access them concurrently. Note that
+   * this function does not check key's uniqueness.
    *
    * @param key A partial key to be inserted.
    * @param payload A child node or a payload record to be inserted.
@@ -226,17 +224,13 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
       const uint8_t key,
       const T& payload) noexcept
   {
-    assert(HasCapacity());
+    assert(HasFreeSlot());
 
-    const auto pos = static_cast<size_t>(std::countr_one(used_));
+    // publish the record by incrementing the number of records
+    const auto pos = GetRecordCount();
     keys_[pos] = key;
     GetRecordRef(pos).Store(payload);
-    used_ |= static_cast<uint16_t>(1U << pos);
-    if (pos < GetRecordCount()) {
-      AddDeletedCount(-1);  // the slot of a deleted record is reused
-    } else {
-      AddRecordCount();
-    }
+    AddRecordCount();
   }
 
   /**
@@ -257,19 +251,15 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
   /**
    * @brief Mark the record with a given key as deleted.
    *
-   * This function removes the slot from the bitmap of used slots, so searches
-   * ignore the key, and the empty slot is reused for inserting any key (see
-   * `InsertRecord`).
+   * The partial key remains in this node, so only inserting the same key
+   * reuses the slot.
    *
    * @param key The partial key of a deleted record.
    */
   void
   DeleteRecord(  //
-      const uint8_t key) noexcept
+      [[maybe_unused]] const uint8_t key) noexcept
   {
-    const auto pos = SearchPosition(key);
-    assert(pos >= 0);
-    used_ &= static_cast<uint16_t>(~(1U << static_cast<size_t>(pos)));
     AddDeletedCount(1);
   }
 
@@ -542,18 +532,19 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
       -> int64_t
   {
 #ifdef ART_USE_SSE2
-    // use SIMD (the keys of empty slots are masked)
+    // use SIMD (the keys of unused slots are masked)
     __m128i node_key{};
     std::memcpy(&node_key, keys_, sizeof(__m128i));
     const auto search_key = _mm_set1_epi8(static_cast<char>(part_key));
     const auto cmp = _mm_cmpeq_epi8(search_key, node_key);
-    const auto bit_field = static_cast<uint32_t>(_mm_movemask_epi8(cmp)) & used_;
+    const auto used = (1U << GetRecordCount()) - 1U;
+    const auto bit_field = static_cast<uint32_t>(_mm_movemask_epi8(cmp)) & used;
     if (bit_field > 0) return std::countr_zero(bit_field);
 #else
     // perform linear search
     const auto rec_num = GetRecordCount();
     for (size_t i = 0; i < rec_num; ++i) {
-      if (keys_[i] == part_key && (used_ & (1U << i)) != 0) return i;
+      if (keys_[i] == part_key) return i;
     }
 #endif
 
@@ -587,26 +578,11 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
   }
 
   /*##########################################################################*
-   * Static assertions
-   *##########################################################################*/
-
-  static_assert(  //
-      AlignUp(AlignUp(sizeof(Node) + k16 + sizeof(uint16_t), alignof(Container))
-                  + (k16 * sizeof(Container)),
-              kCacheLineSize)
-          == AlignUp(sizeof(Node) + k16 + (k16 * sizeof(Container)), kCacheLineSize),
-      "The bitmap of used slots must fit into the padding for cache-line alignment.");
-
-  /*##########################################################################*
    * Internal member variables
    *##########################################################################*/
 
   /// @brief A key region.
   uint8_t keys_[k16];
-
-  /// @brief A bitmap of used slots (i.e., the slots of live records).
-  /// @note This bitmap uses the padding for cache-line alignment.
-  uint16_t used_;
 
   /// @brief A container region.
   Container containers_[k16];
