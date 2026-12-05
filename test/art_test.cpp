@@ -1548,6 +1548,101 @@ TYPED_TEST(ArtFixture, NodesShrinkOnlyAtThresholdsInEachNodeType)
   }
 }
 
+TYPED_TEST(ArtFixture, DeletionsMergeNodeWithOnlyChild)
+{
+  // "a1xyb" and "a1xyc" are under the child of "1", so deleting the other key
+  // leaves the node of "1"/"2" with only one child, which is merged into a
+  // node with the prefix "1xy" as if only the two keys were inserted
+  const std::vector<std::string> remaining{"a1xyb", "a1xyc"};
+  typename TestFixture::VarIndex expected{};
+  for (const auto& key : remaining) {
+    EXPECT_FALSE(TestFixture::Insert(expected, key, 0));
+  }
+
+  // the other key is in a child node (i.e., removing an empty child) or in
+  // the node itself (i.e., deleting a payload record)
+  for (const auto& other : {std::string{"a2xyz"}, std::string{"a2"}}) {
+    typename TestFixture::VarIndex index{};
+    for (const auto& key : remaining) {
+      EXPECT_FALSE(TestFixture::Insert(index, key, 0));
+    }
+    EXPECT_FALSE(TestFixture::Insert(index, other, 1));
+    EXPECT_GT(index.MemoryUsage().second, expected.MemoryUsage().second) << other;
+
+    EXPECT_EQ(TestFixture::Delete(index, other), TestFixture::MakePayload(1)) << other;
+    EXPECT_EQ(index.MemoryUsage().second, expected.MemoryUsage().second) << other;
+    for (const auto& key : remaining) {
+      EXPECT_EQ(TestFixture::Read(index, key), TestFixture::MakePayload(0)) << other;
+    }
+    EXPECT_FALSE(TestFixture::Read(index, other)) << other;
+    EXPECT_EQ(TestFixture::ScanAll(index).size(), remaining.size()) << other;
+
+    // the merged node can be split again
+    EXPECT_FALSE(TestFixture::Insert(index, other, 1)) << other;
+    EXPECT_EQ(TestFixture::Read(index, other), TestFixture::MakePayload(1)) << other;
+    EXPECT_EQ(TestFixture::ScanAll(index).size(), remaining.size() + 1) << other;
+  }
+}
+
+TYPED_TEST(ArtFixture, DeletingHeaderPayloadMergesNodeWithOnlyChild)
+{
+  // the node of "x1"/"x2" has the payload of "m" in its header
+  typename TestFixture::VarIndex index{};
+  for (const auto& key : {"m", "mx1ab", "mx2ab"}) {
+    EXPECT_FALSE(TestFixture::Insert(index, key, 0));
+  }
+
+  // the node with a header payload is not merged even if it has only one child
+  typename TestFixture::VarIndex with_header{};
+  for (const auto& key : {"m", "mx1ab"}) {
+    EXPECT_FALSE(TestFixture::Insert(with_header, key, 0));
+  }
+  EXPECT_EQ(TestFixture::Delete(index, "mx2ab"), TestFixture::MakePayload(0));
+  EXPECT_GT(index.MemoryUsage().second, with_header.MemoryUsage().second);
+
+  // deleting the header payload merges the node with the child
+  typename TestFixture::VarIndex expected{};
+  EXPECT_FALSE(TestFixture::Insert(expected, "mx1ab", 0));
+  EXPECT_EQ(TestFixture::Delete(index, "m"), TestFixture::MakePayload(0));
+  EXPECT_EQ(index.MemoryUsage().second, expected.MemoryUsage().second);
+  EXPECT_EQ(TestFixture::Read(index, "mx1ab"), TestFixture::MakePayload(0));
+  EXPECT_FALSE(TestFixture::Read(index, "m"));
+  EXPECT_EQ(TestFixture::ScanAll(index).size(), 1);
+}
+
+TYPED_TEST(ArtFixture, NodesAreNotMergedIfMergingBreaksTheirKeys)
+{
+  // each case has keys that leave a node with only one record after deleting
+  // the last key, but the node cannot be merged
+  const std::vector<std::vector<std::string>> cases{
+      // the remaining record has a payload
+      {"a1", "a2"},
+      // the merged prefix is longer than the maximum length
+      {"abbbbbb1cccccx", "abbbbbb1cccccy", "abbbbbb2cccccx"},
+      // the child has a payload in its header (i.e., the key "a1")
+      {"a1", "a1b1", "a1b2", "a2bc"},
+  };
+  for (const auto& keys : cases) {
+    typename TestFixture::VarIndex index{};
+    for (const auto& key : keys) {
+      EXPECT_FALSE(TestFixture::Insert(index, key, 0));
+    }
+    EXPECT_EQ(TestFixture::Delete(index, keys.back()), TestFixture::MakePayload(0));
+
+    std::map<std::string, uint64_t> expected{};
+    for (size_t i = 0; i + 1 < keys.size(); ++i) {
+      EXPECT_EQ(TestFixture::Read(index, keys[i]), TestFixture::MakePayload(0)) << keys[i];
+      expected.emplace(keys[i], 0);
+    }
+    EXPECT_FALSE(TestFixture::Read(index, keys.back()));
+    EXPECT_EQ(TestFixture::ScanAll(index), TestFixture::ToRecords(expected));
+
+    // the deleted key can be inserted again
+    EXPECT_FALSE(TestFixture::Insert(index, keys.back(), 0)) << keys.back();
+    EXPECT_EQ(TestFixture::Read(index, keys.back()), TestFixture::MakePayload(0));
+  }
+}
+
 /*############################################################################*
  * Test definitions: construction
  *############################################################################*/
@@ -2428,6 +2523,92 @@ TYPED_TEST(ArtFixture, ConcurrentScansDuringNodeReplacementsOnAllLevelsAreConsis
 
   EXPECT_EQ(mismatched.load(), 0);
   EXPECT_GT(scanned.load(), 0);
+}
+
+TYPED_TEST(ArtFixture, ConcurrentReadsDuringNodeMergesAreConsistent)
+{
+  // each writer splits the prefix of its node at a random position by
+  // inserting a key and merges the node again by deleting the key
+  constexpr uint64_t kBaseNum = 3;
+  constexpr uint64_t kPrefix = 0x0001'0101'0101'0100UL;  // bytes 1-6 are 0x01
+  typename TestFixture::FixIndex index{};
+  auto make_key = [](const uint64_t w, const uint64_t b7) { return (w << 56UL) | kPrefix | b7; };
+
+  std::vector<uint64_t> base_keys{};
+  for (uint64_t w = 0; w < kWriterNum; ++w) {
+    for (uint64_t b7 = 0; b7 < kBaseNum; ++b7) {
+      const auto key = base_keys.emplace_back(make_key(w, b7));
+      ASSERT_FALSE(index.Insert(key, TestFixture::MakePayload(key), sizeof(uint64_t)));
+    }
+  }
+
+  std::atomic_size_t verified{0};
+  std::atomic_size_t mismatched{0};
+  std::atomic_bool done{false};
+  auto writer = [&](const uint64_t w) {
+    std::mt19937_64 rand{w};
+    std::uniform_int_distribution<uint64_t> dist{1, 6};
+    for (size_t i = 0; i < kStressRoundNum; ++i) {
+      // a key that differs at a random byte of the prefix
+      const auto shift = 8UL * (7UL - dist(rand));
+      const auto key = make_key(w, 0) ^ (0x03UL << shift);
+      index.Insert(key, TestFixture::MakePayload(key), sizeof(uint64_t));
+      index.Delete(key, sizeof(uint64_t));
+    }
+  };
+  auto reader = [&](const size_t seed) {
+    std::mt19937_64 rand{seed};
+    std::uniform_int_distribution<size_t> dist{0, base_keys.size() - 1};
+    for (size_t i = 0; i == 0 || !done.load(std::memory_order_acquire); ++i) {
+      // alternate point reads and full scans
+      if (i % 2 == 0) {
+        const auto key = base_keys[dist(rand)];
+        if (!(index.Read(key) == TestFixture::MakePayload(key))) {
+          mismatched.fetch_add(1, std::memory_order_relaxed);
+        }
+      } else {
+        size_t found = 0;
+        std::optional<uint64_t> prev{};
+        for (const auto& [key, val] : TestFixture::ScanAll(index)) {
+          if ((prev && *prev >= key) || !(val == TestFixture::MakePayload(key))) {
+            mismatched.fetch_add(1, std::memory_order_relaxed);
+          }
+          found += std::binary_search(base_keys.begin(), base_keys.end(), key) ? 1 : 0;
+          prev = key;
+        }
+        if (found != base_keys.size()) {
+          mismatched.fetch_add(1, std::memory_order_relaxed);
+        }
+      }
+      verified.fetch_add(1, std::memory_order_relaxed);
+    }
+  };
+
+  std::vector<std::thread> readers{};
+  for (size_t i = 0; i < kReaderNum; ++i) {
+    readers.emplace_back(reader, i);
+  }
+  std::vector<std::thread> writers{};
+  for (uint64_t w = 0; w < kWriterNum; ++w) {
+    writers.emplace_back(writer, w);
+  }
+  for (auto& t : writers) {
+    t.join();
+  }
+  done.store(true, std::memory_order_release);
+  for (auto& t : readers) {
+    t.join();
+  }
+
+  EXPECT_EQ(mismatched.load(), 0);
+  EXPECT_GT(verified.load(), 0);
+
+  // all the nodes have been merged again
+  typename TestFixture::FixIndex expected{};
+  for (const auto key : base_keys) {
+    ASSERT_FALSE(expected.Insert(key, TestFixture::MakePayload(key), sizeof(uint64_t)));
+  }
+  EXPECT_EQ(index.MemoryUsage().second, expected.MemoryUsage().second);
 }
 
 TEST(ArtConcurrencyTest, ConcurrentWritesWithMergersAreAtomic)

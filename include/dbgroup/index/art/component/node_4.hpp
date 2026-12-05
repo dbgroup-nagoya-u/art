@@ -312,6 +312,24 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload, Lock>
   }
 
   /**
+   * @return A pair of the partial key and the record of the first live record.
+   * @note This function is used for merging a node that has only one record
+   * with its child, so the node must have a live record.
+   */
+  [[nodiscard]]
+  auto
+  GetFirstLiveRecord() const noexcept  //
+      -> std::pair<uint8_t, Record>
+  {
+    const auto rec_num = GetRecordCount();
+    for (size_t i = 0; i < rec_num; ++i) {
+      if (const auto rec = GetRecord(i); !rec.IsEmpty()) return {keys_[i], rec};
+    }
+    assert(false);
+    return {};
+  }
+
+  /**
    * @brief Create an iterator based on a search key.
    *
    * Note that if a target node does not have a search key, the position of an

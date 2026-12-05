@@ -211,6 +211,29 @@ class NodeHeader
   }
 
   /**
+   * @param del_num The number of records to be deleted.
+   * @param del_hdr A flag for indicating the payload in a header will be
+   * deleted.
+   * @retval true if this node may be merged with its only child (after the
+   * given deletion).
+   * @retval false otherwise.
+   * @note Only Node4 that will have exactly one record and no payload in its
+   * header can be merged. Callers must also check that the record is a child
+   * node without a header payload and that the merged prefix fits into
+   * `kMaxPrefixLen` bytes.
+   */
+  [[nodiscard]]
+  constexpr auto
+  CanMerge(  //
+      const size_t del_num = 0,
+      const bool del_hdr = false) const noexcept  //
+      -> bool
+  {
+    return GetNodeType() == kNode4 && GetLiveRecordCount() - del_num == 1
+           && (del_hdr || !payload_.HasPayload());
+  }
+
+  /**
    * @return A node type (kNode4/16/48/256).
    */
   [[nodiscard]]
@@ -360,9 +383,11 @@ class NodeHeader
   }
 
   /**
-   * @brief Reduce the prefix-key.
+   * @brief Remove the leading bytes of the prefix-key.
    *
-   * @param reduce_len The length of reduction.
+   * @param reduce_len The length of the prefix to be removed from the front.
+   * @note Published nodes must not change their prefixes, so use this function
+   * only for unpublished nodes (e.g., copies created by `Copy`).
    */
   void
   ReducePrefix(  //
@@ -370,6 +395,31 @@ class NodeHeader
   {
     prefix_.length -= reduce_len;
     std::memmove(&(prefix_.key[0]), &(prefix_.key[reduce_len]), prefix_.length);
+  }
+
+  /**
+   * @brief Extend the prefix-key with that of a parent node.
+   *
+   * The new prefix consists of the parent's prefix, the partial key of this
+   * node in the parent, and the original prefix.
+   *
+   * @param parent A parent node.
+   * @param part_key The partial key of this node in the parent.
+   * @note Published nodes must not change their prefixes, so use this function
+   * only for unpublished nodes (e.g., copies created by `Copy`).
+   */
+  void
+  ExtendPrefix(  //
+      const NodeHeader* parent,
+      const uint8_t part_key) noexcept
+  {
+    const auto p_len = parent->prefix_.length;
+    assert(p_len + 1 + prefix_.length <= kMaxPrefixLen);
+
+    std::memmove(&(prefix_.key[p_len + 1]), &(prefix_.key[0]), prefix_.length);
+    std::memcpy(&(prefix_.key[0]), &(parent->prefix_.key[0]), p_len);
+    prefix_.key[p_len] = part_key;
+    prefix_.length += p_len + 1;
   }
 
   /**
@@ -558,17 +608,16 @@ class NodeHeader
       -> NodeHeader*;
 
   /**
-   * @brief Create a copy of this node with a shorter prefix.
+   * @brief Create a copy of this node.
    *
    * Since a published node never changes its prefix (i.e., the snapshots of
-   * its parent remain consistent with it), splitting a prefix requires a copy
-   * of the node. The copy has the same live records and header payload.
+   * its parent remain consistent with it), modifying a prefix (e.g., splitting
+   * or merging nodes) requires a copy of the node. The copy has the same type,
+   * prefix, live records, and header payload.
    *
-   * @param reduce_len The length of the prefix to be removed from the front.
    * @return A copied node.
    */
-  auto CopyWithShorterPrefix(  //
-      size_t reduce_len)       //
+  auto Copy()  //
       -> NodeHeader*;
 
   /**

@@ -1268,6 +1268,10 @@ class Art
    * one (i.e., in a top-down order). Since the locks verify that the nodes
    * have not been modified, the predicted modifications are applied as is.
    *
+   * If the lowest remaining node that loses a record is Node4 with only one
+   * child afterward, this function also merges the node with the child (see
+   * `MergeWithChild`), so the parent of the node is locked as well.
+   *
    * @param stack A stack of traversed nodes.
    * @param key A binary key.
    * @param rec_ref A reference to the payload to be deleted.
@@ -1290,9 +1294,15 @@ class Art
     auto top = last;
     auto del_num = in_header ? 0UL : 1UL;
     auto del_hdr = in_header;
+    size_t merge_pos = 0;  // the position of a node to be merged (root if none)
     while (top > 0) {
       auto* node = std::get<0>(stack[top]);
-      if (!node->CanShrink(del_num, del_hdr)) break;
+      if (!node->CanShrink(del_num, del_hdr)) {
+        if (node->CanMerge(del_num, del_hdr)) {
+          merge_pos = top--;  // the parent node is also modified to swap the node
+        }
+        break;
+      }
 
       // the parent node is also modified to swap or remove the node
       --top;
@@ -1352,7 +1362,80 @@ class Art
       if (new_node || i == 0) break;
       node = std::get<0>(stack[i - 1]);  // the parent node may become small
     }
+
+    // merge the node that has only one child if possible
+    if (merge_pos > 0) {
+      const auto pos = merge_pos - top;
+      MergeWithChild(stack, key, merge_pos, x_grds[pos - 1], x_grds[pos]);
+    }
     return true;
+  }
+
+  /**
+   * @brief Merge a node that has only one child with the child.
+   *
+   * The child is copied with a prefix extended by the node (i.e., the node's
+   * prefix and the partial key of the child), and the copy replaces the node
+   * in the parent. Since merging is an optimization that does not affect the
+   * correctness of a tree, this function gives up merging if the only record
+   * is not a child node, the merged prefix is too long, the child is being
+   * modified (i.e., it fails to lock the child), or the child has a payload in
+   * its header. Note that a header payload corresponds to the key ending at
+   * the parent's partial key, so the copy cannot keep it.
+   *
+   * @param stack A stack of traversed nodes.
+   * @param key A binary key.
+   * @param pos The position of a node to be merged in the stack.
+   * @param p_x_grd The exclusive-lock guard of the parent node.
+   * @param x_grd The exclusive-lock guard of the node.
+   */
+  void
+  MergeWithChild(  //
+      const Stack& stack,
+      const uint8_t* key,
+      const size_t pos,
+      XGuard& p_x_grd,
+      XGuard& x_grd)
+  {
+    auto* node = std::get<0>(stack[pos]);
+    const auto [part_key, record] = static_cast<Node4*>(node)->GetFirstLiveRecord();
+    if (!record.HasChild()) {
+      p_x_grd.ResetVersion();  // the parent node has not been modified
+      return;
+    }
+    auto* child = record.GetChild();
+    const auto pfx_len = node->GetPrefixLength() + 1 + child->GetPrefixLength();
+    if (pfx_len > kMaxPrefixLen) {
+      p_x_grd.ResetVersion();
+      return;
+    }
+
+    // lock the child (the node is locked, so the child is not swapped)
+    auto c_grd = child->GetGuard();
+    auto c_x_grd = c_grd.TryLockX(kInsDelMask);
+    if (!c_x_grd) {
+      p_x_grd.ResetVersion();
+      return;
+    }
+    if (child->GetPayloadRef().Load().HasPayload()) {
+      c_x_grd.ResetVersion();  // the child has not been modified
+      p_x_grd.ResetVersion();
+      return;
+    }
+
+    // swap the node for a copy of the child with the merged prefix (published
+    // nodes must not change their prefixes) in the parent node
+    auto* new_child = child->Copy();
+    new_child->ExtendPrefix(node, part_key);
+    auto* parent = std::get<0>(stack[pos - 1]);
+    parent->UpdateChild(key[std::get<1>(stack[pos - 1]) + parent->GetPrefixLength()], new_child);
+    VerIncrement<kInsDelMask>(p_x_grd);
+    node->SetRemoved();
+    VerIncrement<kSMOMask>(x_grd);
+    child->SetRemoved();
+    VerIncrement<kSMOMask>(c_x_grd);
+    gc_->template AddGarbage<NodePage>(node);
+    gc_->template AddGarbage<NodePage>(child);
   }
 
   /**
@@ -1436,7 +1519,8 @@ class Art
     // must not change their prefixes, and move the header payload because it
     // corresponds to the parent's partial key
     const auto node_key = node->GetPrefixAt(match_len);
-    auto* new_child = node->CopyWithShorterPrefix(match_len + 1);
+    auto* new_child = node->Copy();
+    new_child->ReducePrefix(match_len + 1);
     new_inner->MovePayloadFrom(new_child);
     new_inner->InsertRecord(node_key, new_child);
 

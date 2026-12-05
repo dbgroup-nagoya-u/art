@@ -117,16 +117,13 @@ NodeHeader<Payload, Lock>::Shrink()  //
 
 template <class Payload, class Lock>
 auto
-NodeHeader<Payload, Lock>::CopyWithShorterPrefix(  //
-    const size_t reduce_len)                       //
+NodeHeader<Payload, Lock>::Copy()  //
     -> NodeHeader*
 {
-  auto* copy = Visit([](auto* n) -> NodeHeader* {
+  return Visit([](auto* n) -> NodeHeader* {
     using Actual = std::remove_pointer_t<decltype(n)>;
     return new Actual{n};
   });
-  copy->ReducePrefix(reduce_len);
-  return copy;
 }
 
 template <class Payload, class Lock>
