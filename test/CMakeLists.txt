@@ -45,3 +45,18 @@ ADD_DBGROUP_TEST("multi_thread_test")
 set_tests_properties(bulkload_failure_test PROPERTIES
   ENVIRONMENT "ASAN_OPTIONS=alloc_dealloc_mismatch=0"
 )
+
+# the static ThreadSanitizer runtime of Clang also defines the global allocation
+# functions as strong symbols, so link the shared runtime instead, whose
+# functions are replaced by those of the test
+if(DBGROUP_TEST_SANITIZER STREQUAL "thread" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  execute_process(
+    COMMAND ${CMAKE_CXX_COMPILER} -print-runtime-dir
+    OUTPUT_VARIABLE DBGROUP_TEST_SANITIZER_RUNTIME_DIR
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+  )
+  target_link_options(bulkload_failure_test PRIVATE
+    -shared-libsan
+    "-Wl,-rpath,${DBGROUP_TEST_SANITIZER_RUNTIME_DIR}"
+  )
+endif()
