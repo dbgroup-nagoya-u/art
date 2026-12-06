@@ -76,11 +76,13 @@ namespace dbgroup::index::art
  * the other payloads are allocated separately.
  * @note Nodes and variable-length payloads are released (not reused) after GC,
  * and only the blocks of fixed-length payloads are reused.
- * @note All the APIs except bulkload are thread-safe: they use optimistic lock
- * coupling, where readers only verify node versions and writers lock the nodes
- * to be modified. Scans guarantee consistency per node: each node is copied
- * into a consistent snapshot, and modifications after the copy may not be
- * returned. Bulkload must not be called concurrently with other APIs.
+ * @note All the APIs except bulkload are thread-safe: they use ROWEX
+ * (read-optimized write exclusion), where readers never lock nor verify nodes
+ * and writers lock the nodes to be modified. Writers publish each modification
+ * by one atomic store, and replace a node with a new one instead of modifying
+ * its prefix, so readers always see consistent records. Scans read each record
+ * atomically, but modifications during a scan may not be returned. Bulkload
+ * must not be called concurrently with other APIs.
  */
 template <class Key,
           class Payload,
@@ -224,40 +226,31 @@ class Art
     const auto gc_grd = gc_->CreateEpochGuard();
     const auto* bin_key = ConvertToBinaryData(key);
 
-    Stack stack{};
-    stack.reserve(kStackCap);
+    // traverse nodes without locks (removed nodes are also consistent because
+    // they are never modified after removal)
+    const auto len = static_cast<int64_t>(key_len);
+    auto* node = root_.load(kAcquire);
+    int64_t offset = 0;
     while (true) {
-      const auto offset = SearchTargetNode(stack, bin_key, key_len);
-      if (!std::get<0>(stack.back())) {
-        stack.pop_back();  // remove a dummy element (i.e., the key does not
-                           // exist)
-      }
-      auto* node = std::get<0>(stack.back());
-      auto& grd = std::get<2>(stack.back());
+      if (!node->HasSamePrefixWith(bin_key, key_len, offset)) return false;
+      if (offset + 1 >= len) break;  // reach the leaf node for the key
 
-      Record record{};
-      if (offset + 1 >= key_len && offset >= node->GetLevel()) {
-        // the prefix matched, so search a payload in the current node
-        assert(offset < key_len);
-        if (const auto rec_ref = node->SearchRecord(bin_key[offset]); rec_ref) {
-          record = rec_ref.Load();
-        }
-      }
-
-      if (record.HasChild()) {
-        // the child node may have a payload in its header
-        auto* child = record.GetChild();
-        auto child_grd = child->GetGuard();
-        if (!grd.VerifyVersion(kInsDelMask)) continue;
-
-        const auto exist = CopyPayload(child->GetPayloadRef().Load(), out);
-        if (child_grd.VerifyVersion()) return exist;
-        continue;
-      }
-
-      const auto exist = CopyPayload(record, out);
-      if (grd.VerifyVersion()) return exist;
+      // go down to the next level
+      const auto rec_ref = node->SearchRecord(bin_key[offset]);
+      const auto record = rec_ref ? rec_ref.Load() : Record{};
+      if (!record.HasChild()) return false;
+      node = record.GetChild();
+      ++offset;
     }
+
+    // the prefix matched, so search a payload in the current node
+    const auto rec_ref = node->SearchRecord(bin_key[offset]);
+    const auto record = rec_ref ? rec_ref.Load() : Record{};
+    if (record.HasChild()) {
+      // the child node may have a payload in its header
+      return CopyPayload(record.GetChild()->GetPayloadRef().Load(), out);
+    }
+    return CopyPayload(record, out);
   }
 
   /**
@@ -817,8 +810,10 @@ class Art
   /**
    * @brief Search a leaf node by using a given key optimistically.
    *
-   * This function traverses a tree with optimistic lock coupling: it gets the
-   * version of a child node before verifying that of its parent. If the
+   * Writers use this function to traverse a tree with optimistic lock
+   * coupling (readers do not lock nor verify nodes): it gets the version of a
+   * child node before verifying that of its parent, so that the following
+   * locks can verify that the traversed nodes have not been modified. If the
    * verification fails or a given stack is not empty (i.e., a caller retries
    * its operation), this function resumes the traversal from the deepest node
    * in the stack whose prefix has not been modified (see `RewindStack`). Note

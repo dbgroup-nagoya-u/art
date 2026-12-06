@@ -177,6 +177,28 @@ class alignas(kCacheLineSize) Node256 : public NodeHeader<Payload, Lock>
   }
 
   /**
+   * @brief Copy this node into a given buffer without locks.
+   *
+   * The copy contains the records that had been published before the copy,
+   * each of which is read atomically (i.e., concurrent modifications of each
+   * record are either included or not).
+   *
+   * @param buf A buffer with the size and alignment of this class.
+   * @return The copied node in the buffer.
+   */
+  auto
+  CopyTo(                  //
+      void* buf) noexcept  //
+      -> Node256*
+  {
+    auto* copy = Node::CopyNodeTo(this, buf);
+    for (size_t i = 0; i < k256; ++i) {
+      copy->containers_[i] = containers_[i].Load();
+    }
+    return copy;
+  }
+
+  /**
    * @brief Search records by using a given key.
    *
    * @param part_key A search key.
@@ -188,7 +210,8 @@ class alignas(kCacheLineSize) Node256 : public NodeHeader<Payload, Lock>
       const uint8_t part_key) noexcept  //
       -> RecordRef
   {
-    return GetRecord(part_key).IsEmpty() ? RecordRef{} : GetRecordRef(part_key);
+    const auto rec_ref = GetRecordRef(part_key);
+    return rec_ref.Load().IsEmpty() ? RecordRef{} : rec_ref;
   }
 
   /**

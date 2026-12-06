@@ -45,10 +45,11 @@ namespace dbgroup::index::art
 /**
  * @brief A class for iterating through scan results of ARTs.
  *
- * This class scans the snapshots of nodes, each of which is a consistent
- * copy of a node. Since published nodes never change their prefixes and
- * payload blocks are never overwritten, the snapshot of a child is consistent
- * with that of its parent even if the child has been removed from the tree.
+ * This class scans the snapshots of nodes, each of which is a copy of a node
+ * read without locks (i.e., each record is read atomically). Since published
+ * nodes never change their prefixes and payload blocks are never overwritten,
+ * the snapshot of a child is consistent with that of its parent even if the
+ * child has been removed from the tree.
  * However, this class searches the current position again if a child has been
  * removed (i.e., swapped or deleted) to read the latest nodes, reusing the
  * snapshots of upper nodes that have not been removed.
@@ -1014,7 +1015,7 @@ class Iterator
   }
 
   /**
-   * @brief Create a level with a consistent snapshot of a given node.
+   * @brief Create a level with a snapshot of a given node.
    *
    * Note that this function reuses the buffers of released levels.
    *
@@ -1035,11 +1036,7 @@ class Iterator
       pool_.pop_back();
     }
 
-    auto grd = node->GetGuard();
-    Node* copy{};
-    do {
-      copy = snapshot.Copy(node);
-    } while (!grd.VerifyVersion());
+    auto* copy = snapshot.Copy(node);
     return Level{std::move(snapshot), NodeIter{copy}, on_end_path, node};
   }
 

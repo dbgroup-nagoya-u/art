@@ -221,6 +221,29 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload, Lock>
   }
 
   /**
+   * @brief Copy this node into a given buffer without locks.
+   *
+   * The copy contains the records that had been published before the copy,
+   * each of which is read atomically (i.e., concurrent modifications of each
+   * record are either included or not).
+   *
+   * @param buf A buffer with the size and alignment of this class.
+   * @return The copied node in the buffer.
+   */
+  auto
+  CopyTo(                  //
+      void* buf) noexcept  //
+      -> Node4*
+  {
+    auto* copy = Node::CopyNodeTo(this, buf);
+    const auto rec_num = copy->GetRecordCount();
+    for (size_t i = 0; i < rec_num; ++i) {
+      copy->containers_[i] = containers_[i].Load();
+    }
+    return copy;
+  }
+
+  /**
    * @brief Search records by using a given key.
    *
    * @param part_key A search key.

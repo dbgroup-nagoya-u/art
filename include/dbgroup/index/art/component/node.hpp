@@ -464,7 +464,10 @@ class NodeSnapshot
    *##########################################################################*/
 
   /**
-   * @brief Copy a given node into this snapshot.
+   * @brief Copy a given node into this snapshot without locks.
+   *
+   * Each record in the snapshot is read atomically, but concurrent
+   * modifications of different records may be partially included.
    *
    * @param node A source node.
    * @return The copied node in this snapshot.
@@ -476,10 +479,8 @@ class NodeSnapshot
       -> Node*
   {
     return node->Visit([&](auto* n) -> Node* {
-      using Actual = std::remove_pointer_t<decltype(n)>;
-      Reserve(sizeof(Actual));
-      std::memcpy(buf_, static_cast<const void*>(n), sizeof(Actual));
-      return std::launder(reinterpret_cast<Actual*>(buf_));
+      Reserve(sizeof(*n));
+      return n->CopyTo(buf_);
     });
   }
 

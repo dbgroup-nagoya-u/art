@@ -1,8 +1,11 @@
 # ThreadSanitizer suppressions for unit tests.
 #
-# Readers access node fields without locks and validate them with node versions
-# afterward (seqlock-style optimistic reads). Such reads race with writers by
-# design, so suppress races involving node classes.
+# Readers access node fields without locks (ROWEX). Each record is read
+# atomically, but snapshots copy node headers (with Node4 keys) and Node48
+# indexes, and Node16 compares all its keys with SIMD, which also read
+# unpublished fields being written. Writers also traverse nodes optimistically
+# and validate them with node versions. Such reads race with writers by design,
+# so suppress races involving node classes.
 race:dbgroup::index::art::component::NodeHeader
 race:dbgroup::index::art::component::Node4
 race:dbgroup::index::art::component::Node16

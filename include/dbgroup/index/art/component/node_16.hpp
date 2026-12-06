@@ -193,6 +193,30 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
   }
 
   /**
+   * @brief Copy this node into a given buffer without locks.
+   *
+   * The copy contains the records that had been published before the copy,
+   * each of which is read atomically (i.e., concurrent modifications of each
+   * record are either included or not).
+   *
+   * @param buf A buffer with the size and alignment of this class.
+   * @return The copied node in the buffer.
+   */
+  auto
+  CopyTo(                  //
+      void* buf) noexcept  //
+      -> Node16*
+  {
+    auto* copy = Node::CopyNodeTo(this, buf);
+    const auto rec_num = copy->GetRecordCount();
+    std::memcpy(copy->keys_, keys_, rec_num);  // published keys are immutable
+    for (size_t i = 0; i < rec_num; ++i) {
+      copy->containers_[i] = containers_[i].Load();
+    }
+    return copy;
+  }
+
+  /**
    * @brief Search records by using a given key.
    *
    * @param key A search key.
@@ -531,18 +555,19 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
       const uint8_t part_key) noexcept  //
       -> int64_t
   {
+    // the keys within the number of records have been published
+    const auto rec_num = GetRecordCount();
 #ifdef ART_USE_SSE2
     // use SIMD (the keys of unused slots are masked)
     __m128i node_key{};
     std::memcpy(&node_key, keys_, sizeof(__m128i));
     const auto search_key = _mm_set1_epi8(static_cast<char>(part_key));
     const auto cmp = _mm_cmpeq_epi8(search_key, node_key);
-    const auto used = (1U << GetRecordCount()) - 1U;
+    const auto used = (1U << rec_num) - 1U;
     const auto bit_field = static_cast<uint32_t>(_mm_movemask_epi8(cmp)) & used;
     if (bit_field > 0) return std::countr_zero(bit_field);
 #else
     // perform linear search
-    const auto rec_num = GetRecordCount();
     for (size_t i = 0; i < rec_num; ++i) {
       if (keys_[i] == part_key) return i;
     }

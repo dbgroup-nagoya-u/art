@@ -18,6 +18,7 @@
 #define ART_DBGROUP_INDEX_ART_COMPONENT_NODE_48_HPP_
 
 // C++ standard libraries
+#include <atomic>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -184,6 +185,33 @@ class alignas(kCacheLineSize) Node48 : public NodeHeader<Payload, Lock>
   }
 
   /**
+   * @brief Copy this node into a given buffer without locks.
+   *
+   * The copy contains the records that had been published before the copy,
+   * each of which is read atomically (i.e., concurrent modifications of each
+   * record are either included or not).
+   *
+   * @param buf A buffer with the size and alignment of this class.
+   * @return The copied node in the buffer.
+   */
+  auto
+  CopyTo(                  //
+      void* buf) noexcept  //
+      -> Node48*
+  {
+    auto* copy = Node::CopyNodeTo(this, buf);
+    const auto rec_num = static_cast<int64_t>(copy->GetRecordCount());
+    std::memcpy(copy->indexes_, indexes_, sizeof(indexes_));
+    for (auto& idx : copy->indexes_) {
+      if (idx >= rec_num) idx = -1;  // the record has been published after the copy
+    }
+    for (int64_t i = 0; i < rec_num; ++i) {
+      copy->containers_[i] = containers_[i].Load();
+    }
+    return copy;
+  }
+
+  /**
    * @brief Search records by using a given key.
    *
    * @param part_key A search key.
@@ -195,7 +223,8 @@ class alignas(kCacheLineSize) Node48 : public NodeHeader<Payload, Lock>
       const uint8_t part_key) noexcept  //
       -> RecordRef
   {
-    const auto idx = indexes_[part_key];
+    // the index is published after its record
+    const auto idx = std::atomic_ref{indexes_[part_key]}.load(kAcquire);
     return (idx < 0) ? RecordRef{} : GetRecordRef(idx);
   }
 
@@ -221,7 +250,7 @@ class alignas(kCacheLineSize) Node48 : public NodeHeader<Payload, Lock>
     // publish the record by setting its index
     const auto pos = GetRecordCount();
     GetRecordRef(pos).Store(payload);
-    indexes_[key] = static_cast<int8_t>(pos);
+    std::atomic_ref{indexes_[key]}.store(static_cast<int8_t>(pos), kRelease);
     AddRecordCount();
   }
 

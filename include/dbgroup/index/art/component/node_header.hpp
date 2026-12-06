@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <new>
 #include <type_traits>
 
 // our libraries
@@ -361,7 +362,7 @@ class NodeHeader
   }
 
   /**
-   * @brief Get the current version of this node for optimistic reads.
+   * @brief Get the current version of this node for optimistic traversals.
    *
    * @return A guard instance for verifying the version or locking this node.
    */
@@ -678,6 +679,21 @@ class NodeHeader
      *########################################################################*/
 
     /**
+     * @return A copy of this word read atomically (acquire).
+     * @note Use this function to read the words in published nodes without
+     * locks.
+     */
+    [[nodiscard]]
+    auto
+    Load() noexcept  //
+        -> Container
+    {
+      Container copy{};
+      copy.word_ = Word().load(kAcquire);
+      return copy;
+    }
+
+    /**
      * @retval true if this word is zero (i.e., an empty record or a null
      * child).
      * @retval false otherwise.
@@ -787,6 +803,18 @@ class NodeHeader
      *########################################################################*/
 
     /**
+     * @brief Copy a given word into this word atomically.
+     *
+     * @param word A word to be stored.
+     */
+    void
+    Store(  //
+        const Container& word) noexcept
+    {
+      Word().store(word.word_, kRelease);
+    }
+
+    /**
      * @brief Store a given node pointer into this word.
      *
      * @param child A node pointer to be stored (nullptr clears this word).
@@ -795,8 +823,9 @@ class NodeHeader
     SetChild(  //
         const NodeHeader* child) noexcept
     {
-      word_ = reinterpret_cast<uint64_t>(child);
-      assert((word_ & kPayloadFlag) == 0);
+      const auto word = reinterpret_cast<uint64_t>(child);
+      assert((word & kPayloadFlag) == 0);
+      Word().store(word, kRelease);
     }
 
     /**
@@ -832,7 +861,7 @@ class NodeHeader
         word = reinterpret_cast<uint64_t>(block);
       }
       assert((word & kPayloadFlag) == 0);  // inlined payloads must not use the MSB
-      word_ = word | kPayloadFlag;
+      Word().store(word | kPayloadFlag, kRelease);
     }
 
     /**
@@ -879,7 +908,7 @@ class NodeHeader
       } else if constexpr (!kIsInline) {
         gc->template AddGarbage<Block<Payload>>(GetBlock());
       }
-      word_ = 0;
+      Word().store(0, kRelease);
     }
 
     /**
@@ -896,17 +925,17 @@ class NodeHeader
       } else if constexpr (!kIsInline) {
         ::dbgroup::memory::Release<Block<Payload>>(GetBlock());
       }
-      word_ = 0;
+      Word().store(0, kRelease);
     }
 
     /**
      * @brief Clear this word without releasing a payload.
      *
      */
-    constexpr void
+    void
     Clear() noexcept
     {
-      word_ = 0;
+      Word().store(0, kRelease);
     }
 
    private:
@@ -968,6 +997,19 @@ class NodeHeader
       return reinterpret_cast<std::byte*>(word_ & ~kPayloadFlag);
     }
 
+    /**
+     * @return An atomic reference to this word.
+     * @note Since readers access the words in published nodes without locks,
+     * all the stores must be done via this function.
+     */
+    [[nodiscard]]
+    auto
+    Word() noexcept  //
+        -> std::atomic_ref<uint64_t>
+    {
+      return std::atomic_ref{word_};
+    }
+
     /*########################################################################*
      * Static assertions
      *########################################################################*/
@@ -976,13 +1018,15 @@ class NodeHeader
     // are unused only in little-endian
     static_assert(std::endian::native == std::endian::little);
 
+    static_assert(std::atomic_ref<uint64_t>::is_always_lock_free);
+
     /*########################################################################*
      * Internal member variables
      *########################################################################*/
 
     /// @brief An inlined payload, the address of a payload block, or a node
     /// pointer (the MSB is set only for payloads).
-    uint64_t word_;
+    alignas(std::atomic_ref<uint64_t>::required_alignment) uint64_t word_;
   };
 
   class Record
@@ -1210,13 +1254,15 @@ class NodeHeader
 
     /**
      * @return A copy of the record.
+     * @note This function reads the record atomically (acquire), so a node or
+     * a payload block in the record is visible to readers without locks.
      */
     [[nodiscard]]
-    constexpr auto
+    auto
     Load() const noexcept  //
         -> Record
     {
-      return Record{*container_};
+      return Record{container_->Load()};
     }
 
     /**
@@ -1224,11 +1270,11 @@ class NodeHeader
      * @retval false otherwise.
      */
     [[nodiscard]]
-    constexpr auto
+    auto
     HasChild() const noexcept  //
         -> bool
     {
-      return container_->HasChild();
+      return Load().HasChild();
     }
 
     /**
@@ -1236,11 +1282,11 @@ class NodeHeader
      * @retval false otherwise.
      */
     [[nodiscard]]
-    constexpr auto
+    auto
     HasPayload() const noexcept  //
         -> bool
     {
-      return container_->HasPayload();
+      return Load().HasPayload();
     }
 
     /**
@@ -1251,7 +1297,7 @@ class NodeHeader
     GetChild() const noexcept  //
         -> NodeHeader*
     {
-      return container_->GetChild();
+      return Load().GetChild();
     }
 
     /**
@@ -1266,7 +1312,7 @@ class NodeHeader
         void* out) const noexcept  //
         -> size_t
     {
-      return container_->CopyPayload(out);
+      return Load().CopyPayload(out);
     }
 
     /*########################################################################*
@@ -1326,7 +1372,7 @@ class NodeHeader
     Move(  //
         const Record& record) noexcept
     {
-      *container_ = record.GetContainer();
+      container_->Store(record.GetContainer());
     }
 
     /**
@@ -1401,6 +1447,37 @@ class NodeHeader
   AddRecordCount() noexcept
   {
     UpdateStatus([](Status& status) { ++status.record_count; });
+  }
+
+  /**
+   * @brief Copy the header of a given node into a given buffer without locks.
+   *
+   * This function loads the status of the node before copying its header, so
+   * the copy has the number of records that had been published before the
+   * copy. The header payload is read atomically. The other fields of the
+   * actual class are not copied, so subclasses must copy their keys and read
+   * their published records atomically (see `Container::Load`).
+   *
+   * @tparam Actual The actual class of the node.
+   * @param node A source node.
+   * @param buf A buffer with the size and alignment of the actual class.
+   * @return The copied node in the buffer.
+   */
+  template <class Actual>
+  static auto
+  CopyNodeTo(  //
+      Actual* node,
+      void* buf) noexcept  //
+      -> Actual*
+  {
+    NodeHeader* src = node;
+    const auto status = src->StatusRef().load(kAcquire);
+    std::memcpy(buf, static_cast<const void*>(src), sizeof(NodeHeader));
+    auto* copy = std::launder(reinterpret_cast<Actual*>(buf));
+    NodeHeader* dst = copy;
+    dst->status_ = status;
+    dst->payload_ = src->payload_.Load();
+    return copy;
   }
 
  private:
