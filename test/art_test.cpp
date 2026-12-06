@@ -1522,7 +1522,7 @@ TYPED_TEST(ArtFixture, NodesShrinkOnlyAtThresholdsInEachNodeType)
     return index;
   };
 
-  for (const auto [cap, threshold] : kThresholds) {
+  for (const auto& [cap, threshold] : kThresholds) {
     // expand a node to the larger one
     auto index = make_index(cap + 1);
 
