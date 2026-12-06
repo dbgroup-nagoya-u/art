@@ -40,8 +40,6 @@ Please refer to [index-fixtures](https://github.com/dbgroup-nagoya-u/index-fixtu
 
 - `ART_BUILD_TESTS`: Build unit tests for this library if `ON` (default `OFF`).
 
-ThreadSanitizer (`DBGROUP_TEST_SANITIZER=thread`) loads `test/tsan.supp` automatically to suppress races caused by lock-free reads of node fields.
-
 ### Build and Run Unit Tests
 
 ```bash

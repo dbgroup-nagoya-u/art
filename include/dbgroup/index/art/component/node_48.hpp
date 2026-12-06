@@ -201,9 +201,10 @@ class alignas(kCacheLineSize) Node48 : public NodeHeader<Payload, Lock>
   {
     auto* copy = Node::CopyNodeTo(this, buf);
     const auto rec_num = static_cast<int64_t>(copy->GetRecordCount());
-    std::memcpy(copy->indexes_, indexes_, sizeof(indexes_));
-    for (auto& idx : copy->indexes_) {
-      if (idx >= rec_num) idx = -1;  // the record has been published after the copy
+    for (size_t i = 0; i < k256; ++i) {
+      // ignore the records that have been published after loading the status
+      const auto idx = std::atomic_ref{indexes_[i]}.load(kRelaxed);
+      copy->indexes_[i] = (idx < rec_num) ? idx : -1;
     }
     for (int64_t i = 0; i < rec_num; ++i) {
       copy->containers_[i] = containers_[i].Load();

@@ -24,7 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <new>
+#include <new>  // IWYU pragma: keep (placement new)
 #include <type_traits>
 
 // our libraries
@@ -224,7 +224,7 @@ class NodeHeader
     const auto rec_num = GetLiveRecordCount() - del_num;
     switch (GetNodeType()) {
       case kNode4:
-        return rec_num == 0 && (del_hdr || !payload_.HasPayload());
+        return rec_num == 0 && (del_hdr || !payload_.Load().HasPayload());
       case kNode16:
         return rec_num <= kShrink16;
       case kNode48:
@@ -255,7 +255,7 @@ class NodeHeader
       -> bool
   {
     return GetNodeType() == kNode4 && GetLiveRecordCount() - del_num == 1
-           && (del_hdr || !payload_.HasPayload());
+           && (del_hdr || !payload_.Load().HasPayload());
   }
 
   /**
@@ -685,7 +685,7 @@ class NodeHeader
      */
     [[nodiscard]]
     auto
-    Load() noexcept  //
+    Load() const noexcept  //
         -> Container
     {
       Container copy{};
@@ -1004,7 +1004,7 @@ class NodeHeader
      */
     [[nodiscard]]
     auto
-    Word() noexcept  //
+    Word() const noexcept  //
         -> std::atomic_ref<uint64_t>
     {
       return std::atomic_ref{word_};
@@ -1026,7 +1026,7 @@ class NodeHeader
 
     /// @brief An inlined payload, the address of a payload block, or a node
     /// pointer (the MSB is set only for payloads).
-    alignas(std::atomic_ref<uint64_t>::required_alignment) uint64_t word_;
+    alignas(std::atomic_ref<uint64_t>::required_alignment) mutable uint64_t word_;
   };
 
   class Record
@@ -1454,9 +1454,12 @@ class NodeHeader
    *
    * This function loads the status of the node before copying its header, so
    * the copy has the number of records that had been published before the
-   * copy. The header payload is read atomically. The other fields of the
-   * actual class are not copied, so subclasses must copy their keys and read
-   * their published records atomically (see `Container::Load`).
+   * copy. The header payload is read atomically, and the other fields are
+   * immutable after publication. The lock is not copied (i.e., it is reset)
+   * because writers modify it concurrently. The fields of the actual class
+   * (including Node4 keys) are not copied, so subclasses must copy their
+   * published keys and read their published records atomically (see
+   * `Container::Load`).
    *
    * @tparam Actual The actual class of the node.
    * @param node A source node.
@@ -1470,13 +1473,15 @@ class NodeHeader
       void* buf) noexcept  //
       -> Actual*
   {
-    NodeHeader* src = node;
-    const auto status = src->StatusRef().load(kAcquire);
-    std::memcpy(buf, static_cast<const void*>(src), sizeof(NodeHeader));
-    auto* copy = std::launder(reinterpret_cast<Actual*>(buf));
+    const NodeHeader* src = node;
+    auto* copy = ::new (buf) Actual;  // trivial default-initialization
     NodeHeader* dst = copy;
-    dst->status_ = status;
+    dst->status_ = src->StatusRef().load(kAcquire);
+    ::new (&(dst->lock_)) Lock{};
+    dst->prefix_ = src->prefix_;
     dst->payload_ = src->payload_.Load();
+    dst->node_type_ = src->node_type_;
+    dst->level_ = src->level_;
     return copy;
   }
 

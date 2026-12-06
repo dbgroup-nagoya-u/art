@@ -20,6 +20,7 @@
 // C++ standard libraries
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cassert>
 #include <cstddef>
@@ -209,7 +210,9 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
   {
     auto* copy = Node::CopyNodeTo(this, buf);
     const auto rec_num = copy->GetRecordCount();
-    std::memcpy(copy->keys_, keys_, rec_num);  // published keys are immutable
+    for (size_t i = 0; i < kKeyWordNum; ++i) {
+      copy->keys_[i] = KeyWordRef(i).load(kRelaxed);
+    }
     for (size_t i = 0; i < rec_num; ++i) {
       copy->containers_[i] = containers_[i].Load();
     }
@@ -252,7 +255,7 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
 
     // publish the record by incrementing the number of records
     const auto pos = GetRecordCount();
-    keys_[pos] = key;
+    SetKey(pos, key);
     GetRecordRef(pos).Store(payload);
     AddRecordCount();
   }
@@ -516,8 +519,9 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
     constexpr void
     ConstructSortedIndexes() noexcept
     {
+      const auto keys = node_->LoadKeys();
       for (int64_t i = 0; i < end_pos_; ++i) {
-        indexes_[i] = std::make_pair(node_->keys_[i], i);
+        indexes_[i] = std::make_pair(keys[i], i);
       }
       std::sort(indexes_.begin(), std::next(indexes_.begin(), end_pos_));
     }
@@ -541,6 +545,22 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
 
  private:
   /*##########################################################################*
+   * Internal constants
+   *##########################################################################*/
+
+  /// @brief The number of partial keys in each key word.
+  static constexpr size_t kKeysPerWord = sizeof(uint64_t);
+
+  /// @brief The number of key words.
+  static constexpr size_t kKeyWordNum = k16 / kKeysPerWord;
+
+  /// @brief The number of bits in each partial key.
+  static constexpr size_t kKeyBits = 8 * sizeof(uint8_t);
+
+  /// @brief A bit mask for extracting a partial key from a key word.
+  static constexpr uint64_t kKeyMask = 0xFFUL;
+
+  /*##########################################################################*
    * Internal utilities
    *##########################################################################*/
 
@@ -559,8 +579,8 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
     const auto rec_num = GetRecordCount();
 #ifdef ART_USE_SSE2
     // use SIMD (the keys of unused slots are masked)
-    __m128i node_key{};
-    std::memcpy(&node_key, keys_, sizeof(__m128i));
+    const auto node_key = _mm_set_epi64x(static_cast<int64_t>(KeyWordRef(1).load(kRelaxed)),
+                                         static_cast<int64_t>(KeyWordRef(0).load(kRelaxed)));
     const auto search_key = _mm_set1_epi8(static_cast<char>(part_key));
     const auto cmp = _mm_cmpeq_epi8(search_key, node_key);
     const auto used = (1U << rec_num) - 1U;
@@ -568,12 +588,69 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
     if (bit_field > 0) return std::countr_zero(bit_field);
 #else
     // perform linear search
+    const auto keys = LoadKeys();
     for (size_t i = 0; i < rec_num; ++i) {
-      if (keys_[i] == part_key) return i;
+      if (keys[i] == part_key) return i;
     }
 #endif
 
     return -1;
+  }
+
+  /**
+   * @param i The position of a key word.
+   * @return An atomic reference to the key word.
+   */
+  [[nodiscard]]
+  auto
+  KeyWordRef(                         //
+      const size_t i) const noexcept  //
+      -> std::atomic_ref<uint64_t>
+  {
+    return std::atomic_ref{keys_[i]};
+  }
+
+  /**
+   * @brief Load all the partial keys by reading each key word atomically.
+   *
+   * @return The partial keys (including those of unused slots).
+   */
+  [[nodiscard]]
+  auto
+  LoadKeys() const noexcept  //
+      -> std::array<uint8_t, k16>
+  {
+    std::array<uint8_t, k16> keys{};
+    for (size_t i = 0; i < kKeyWordNum; ++i) {
+      auto word = KeyWordRef(i).load(kRelaxed);
+      for (size_t j = 0; j < kKeysPerWord; ++j, word >>= kKeyBits) {
+        keys[(i * kKeysPerWord) + j] = static_cast<uint8_t>(word);
+      }
+    }
+    return keys;
+  }
+
+  /**
+   * @brief Set a key by overwriting its word atomically.
+   *
+   * Only writers holding a lock call this function, so they need not use
+   * read-modify-write operations. The key is published by the following
+   * increment of the number of records.
+   *
+   * @param pos The position of a key.
+   * @param key A partial key to be set.
+   */
+  void
+  SetKey(  //
+      const size_t pos,
+      const uint8_t key) noexcept
+  {
+    const auto shift = kKeyBits * (pos % kKeysPerWord);
+    auto ref = KeyWordRef(pos / kKeysPerWord);
+    auto word = ref.load(kRelaxed);
+    word &= ~(kKeyMask << shift);
+    word |= static_cast<uint64_t>(key) << shift;
+    ref.store(word, kRelaxed);
   }
 
   /**
@@ -603,11 +680,20 @@ class alignas(kCacheLineSize) Node16 : public NodeHeader<Payload, Lock>
   }
 
   /*##########################################################################*
+   * Static assertions
+   *##########################################################################*/
+
+  // the key words must hold all the partial keys
+  static_assert(kKeyWordNum * kKeysPerWord == k16);
+  static_assert(std::atomic_ref<uint64_t>::is_always_lock_free);
+
+  /*##########################################################################*
    * Internal member variables
    *##########################################################################*/
 
-  /// @brief A key region.
-  uint8_t keys_[k16];
+  /// @brief A key region, whose words are accessed atomically (i.e., each
+  /// word holds eight partial keys from its lowest byte).
+  alignas(std::atomic_ref<uint64_t>::required_alignment) mutable uint64_t keys_[kKeyWordNum];
 
   /// @brief A container region.
   Container containers_[k16];

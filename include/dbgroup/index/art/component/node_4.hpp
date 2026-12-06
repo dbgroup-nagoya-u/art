@@ -238,6 +238,7 @@ class alignas(kCacheLineSize) Node4 : public NodeHeader<Payload, Lock>
     auto* copy = Node::CopyNodeTo(this, buf);
     const auto rec_num = copy->GetRecordCount();
     for (size_t i = 0; i < rec_num; ++i) {
+      copy->keys_[i] = keys_[i];  // published keys are immutable
       copy->containers_[i] = containers_[i].Load();
     }
     return copy;
