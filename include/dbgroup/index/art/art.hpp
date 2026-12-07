@@ -38,7 +38,7 @@
 #include <dbgroup/index/binary_keys.hpp>
 #include <dbgroup/index/fix_len_wrapper.hpp>
 #include <dbgroup/index/utility.hpp>
-#include <dbgroup/lock/omcs_lock.hpp>
+#include <dbgroup/lock/optimistic_lock.hpp>
 #include <dbgroup/lock/utility.hpp>
 #include <dbgroup/memory/epoch_based_gc.hpp>
 #include <dbgroup/memory/utility.hpp>
@@ -90,7 +90,7 @@ template <class Key,
               IsInlinable<Payload>() || IsVarLenData<Payload>(),
               ::dbgroup::memory::EpochBasedGC<component::NodePage>,
               ::dbgroup::memory::EpochBasedGC<component::NodePage, component::Block<Payload>>>,
-          ::dbgroup::lock::OptimisticallyLockable Lock = ::dbgroup::lock::OMCSLock,
+          ::dbgroup::lock::OptimisticallyLockable Lock = ::dbgroup::lock::OptimisticLock,
           class Delta = Payload>
 class Art
 {
@@ -2084,7 +2084,7 @@ template <class Key,
               IsInlinable<Payload>() || IsVarLenData<Payload>(),
               ::dbgroup::memory::EpochBasedGC<component::NodePage>,
               ::dbgroup::memory::EpochBasedGC<component::NodePage, component::Block<Payload>>>,
-          ::dbgroup::lock::OptimisticallyLockable Lock = ::dbgroup::lock::OMCSLock,
+          ::dbgroup::lock::OptimisticallyLockable Lock = ::dbgroup::lock::OptimisticLock,
           class Delta = Payload>
 class ArtFixLen : public FixLenWrapper<Art<Key, Payload, GC, Lock, Delta>>
 {

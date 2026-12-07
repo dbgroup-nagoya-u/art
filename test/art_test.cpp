@@ -44,7 +44,7 @@
 // our libraries
 #include <dbgroup/constants.hpp>
 #include <dbgroup/index/utility.hpp>
-#include <dbgroup/lock/omcs_lock.hpp>
+#include <dbgroup/lock/optimistic_lock.hpp>
 #include <dbgroup/memory/epoch_based_gc.hpp>
 
 // local sources
@@ -160,13 +160,14 @@ using NodeGC = ::dbgroup::memory::EpochBasedGC<component::NodePage>;
 using BlockGC = ::dbgroup::memory::EpochBasedGC<component::NodePage, component::Block<uint64_t>>;
 
 /// @brief An ART with `uint64_t` payloads and `uint32_t` deltas.
-using FixDeltaArt = Art<uint64_t, uint64_t, BlockGC, ::dbgroup::lock::OMCSLock, uint32_t>;
+using FixDeltaArt = Art<uint64_t, uint64_t, BlockGC, ::dbgroup::lock::OptimisticLock, uint32_t>;
 
 /// @brief A wrapper of `FixDeltaArt` for fixed-length keys and payloads.
-using FixDeltaIndex = ArtFixLen<uint64_t, uint64_t, BlockGC, ::dbgroup::lock::OMCSLock, uint32_t>;
+using FixDeltaIndex =
+    ArtFixLen<uint64_t, uint64_t, BlockGC, ::dbgroup::lock::OptimisticLock, uint32_t>;
 
 /// @brief An ART with variable-length payloads and `uint32_t` deltas.
-using VarDeltaIndex = Art<char*, std::byte*, NodeGC, ::dbgroup::lock::OMCSLock, uint32_t>;
+using VarDeltaIndex = Art<char*, std::byte*, NodeGC, ::dbgroup::lock::OptimisticLock, uint32_t>;
 
 /*############################################################################*
  * Global utilities
@@ -1711,7 +1712,7 @@ TYPED_TEST(ArtFixture, EmptyIndexUsesOnlyRootNode)
 {
   typename TestFixture::FixIndex index{};
   const auto [used, allocated] = index.MemoryUsage();
-  EXPECT_EQ(allocated, sizeof(component::Node4<TypeParam, ::dbgroup::lock::OMCSLock>));
+  EXPECT_EQ(allocated, sizeof(component::Node4<TypeParam, ::dbgroup::lock::OptimisticLock>));
   EXPECT_GT(used, 0);
   EXPECT_LE(used, allocated);
 }
