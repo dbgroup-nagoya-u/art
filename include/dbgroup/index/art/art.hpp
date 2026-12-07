@@ -23,11 +23,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <exception>
 #include <memory>
 #include <optional>
 #include <stdexcept>
-#include <thread>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -35,7 +33,7 @@
 
 // our libraries
 #include <dbgroup/constants.hpp>
-#include <dbgroup/index/binary_keys.hpp>
+#include <dbgroup/index/bulkload.hpp>
 #include <dbgroup/index/fix_len_wrapper.hpp>
 #include <dbgroup/index/utility.hpp>
 #include <dbgroup/lock/optimistic_lock.hpp>
@@ -501,22 +499,24 @@ class Art
       const size_t thread_num = 1,
       [[maybe_unused]] const double leaf_fill = 1.0,
       [[maybe_unused]] const double inner_fill = 1.0,
-      const size_t entries_per_thread = kDefaultBulkloadEntriesPerThread)
+      const size_t entries_per_thread = bulkload::kDefaultEntriesPerThread)
   {
     static_assert(  //
         !IsVarLenData<Payload>() || std::tuple_size_v<Entry> == 4,
         "Bulkload entries for variable-length payloads must include their "
         "lengths.");
-    VerifyEntriesPerThread(entries_per_thread);
+    bulkload::VerifyEntriesPerThread(entries_per_thread);
     if (entries.empty()) return;
     VerifyEmptiness();
 
     // copy binary keys because ConvertToBinaryData may reuse its buffer
-    auto&& keys = CopyBinaryKeys(entries);
+    auto keys = bulkload::CopyBinaryKeys(entries, [](const size_t key_len, const size_t pay_len) {
+      VerifyKeyLength(key_len);
+      VerifyPayloadLength(pay_len);
+    });
     Workspace ws{};
     const auto rec_num = entries.size();
-    const auto max_th_num = (rec_num + entries_per_thread - 1) / entries_per_thread;
-    const auto th_num = std::min(thread_num, max_th_num);
+    const auto th_num = bulkload::GetThreadNum(rec_num, thread_num, entries_per_thread);
     auto* root = BuildRecords(entries, keys, ws, 0, rec_num, 0, 0, th_num);
     try {
       // GC may allocate a new list for garbage
@@ -1546,34 +1546,6 @@ class Art
    *##########################################################################*/
 
   /**
-   * @brief Copy the binary representations of the keys in given entries.
-   *
-   * @tparam Entry A container of a key/payload pair.
-   * @param entries All entries for bulkload.
-   * @return The binary keys of the entries.
-   * @throws std::invalid_argument if the entries have invalid key/payload
-   * lengths or are not sorted without duplicates.
-   */
-  template <class Entry>
-  static auto
-  CopyBinaryKeys(                         //
-      const std::vector<Entry>& entries)  //
-      -> BinaryKeys
-  {
-    BinaryKeys keys{entries.size()};
-    for (size_t i = 0; i < entries.size(); ++i) {
-      const auto& [key, payload, key_len, pay_len] = ParseEntry(entries[i]);
-      VerifyKeyLength(key_len);
-      VerifyPayloadLength(pay_len);
-      keys.Append(ConvertToBinaryData(key), key_len);
-      if (i > 0 && !keys.IsLess(i - 1, i)) [[unlikely]] {
-        component::ThrowInvalidArgument("Bulkload entries must be sorted without duplicates.");
-      }
-    }
-    return keys;
-  }
-
-  /**
    * @brief Construct a subtree for given sorted entries.
    *
    * @tparam Entry A container of a key/payload pair.
@@ -1590,7 +1562,7 @@ class Art
   auto
   BuildNode(  //
       const std::vector<Entry>& entries,
-      BinaryKeys& keys,
+      bulkload::BinaryKeys& keys,
       Workspace& ws,
       size_t begin,
       const size_t end,
@@ -1665,7 +1637,7 @@ class Art
   auto
   BuildRecords(  //
       const std::vector<Entry>& entries,
-      BinaryKeys& keys,
+      bulkload::BinaryKeys& keys,
       Workspace& ws,
       const size_t begin,
       const size_t end,
@@ -1753,7 +1725,7 @@ class Art
   void
   BuildChildren(  //
       const std::vector<Entry>& entries,
-      BinaryKeys& keys,
+      bulkload::BinaryKeys& keys,
       Workspace& ws,
       const size_t base,
       const size_t pos,
@@ -1798,41 +1770,11 @@ class Art
     }
 
     // run the tasks with worker threads and the calling thread
-    std::vector<std::exception_ptr> errors(tasks.size());
-    std::vector<std::thread> workers{};
-    auto run = [&](const size_t id) {
-      try {
-        const auto [first, last, th_num] = tasks[id];
-        Workspace sub_ws{};
-        build(sub_ws, first, last, th_num);
-      } catch (...) {
-        errors[id] = std::current_exception();
-      }
-    };
-    std::exception_ptr error{};
-    try {
-      workers.reserve(tasks.size() - 1);
-      for (size_t id = 1; id < tasks.size(); ++id) {
-        workers.emplace_back(run, id);
-      }
-    } catch (...) {
-      error = std::current_exception();  // failed to create a thread
-    }
-    if (!error) {
-      run(0);
-    }
-
-    for (auto&& worker : workers) {
-      worker.join();
-    }
-    for (auto&& e : errors) {
-      if (!error && e) {
-        error = e;
-      }
-    }
-    if (error) {
-      std::rethrow_exception(error);
-    }
+    bulkload::RunTasksInParallel(tasks.size(), [&](const size_t id) {
+      const auto [first, last, th_num] = tasks[id];
+      Workspace sub_ws{};
+      build(sub_ws, first, last, th_num);
+    });
   }
 
   /**
@@ -1887,7 +1829,7 @@ class Art
   auto
   MakePayloadRecord(  //
       const std::vector<Entry>& entries,
-      BinaryKeys& keys,
+      bulkload::BinaryKeys& keys,
       const size_t pos) const  //
       -> Record
   {
@@ -1917,22 +1859,6 @@ class Art
       component::ThrowInvalidArgument("The garbage collector must not be nullptr.");
     }
     return gc;
-  }
-
-  /**
-   * @brief Check whether a given number of entries for each thread is valid.
-   *
-   * @param entries_per_thread The maximum number of entries assigned to each
-   * thread in bulkloading.
-   * @throws std::invalid_argument if the number is zero.
-   */
-  static void
-  VerifyEntriesPerThread(  //
-      const size_t entries_per_thread)
-  {
-    if (entries_per_thread == 0) [[unlikely]] {
-      component::ThrowInvalidArgument("The number of entries for each thread must be positive.");
-    }
   }
 
   /**
@@ -2042,7 +1968,7 @@ class Art
       "The maximum key length must be less than the capacity of node levels.");
 
   static_assert(  //
-      kMaxKeySize <= BinaryKeys::kMaxKeyLen,
+      kMaxKeySize <= bulkload::BinaryKeys::kMaxKeyLen,
       "The maximum key length must fit into binary keys for bulkloading.");
 
   static_assert(  //
