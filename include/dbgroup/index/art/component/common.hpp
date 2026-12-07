@@ -20,7 +20,6 @@
 // C++ standard libraries
 #include <cstddef>
 #include <cstdint>
-#include <stdexcept>
 
 // our libraries
 #include <dbgroup/constants.hpp>
@@ -146,45 +145,6 @@ struct CompressedKey {
 /*############################################################################*
  * Internal utility functions
  *############################################################################*/
-
-/**
- * @brief Throw `std::invalid_argument` with a given message.
- *
- * @param msg An error message.
- * @throws std::invalid_argument Always.
- * @note This function is not inlined so that callers keep only comparisons
- * and branches in their hot paths, which promotes inlining verifiers.
- */
-[[noreturn]] [[gnu::cold]] [[gnu::noinline]] inline void
-ThrowInvalidArgument(  //
-    const char* msg)
-{
-  throw std::invalid_argument{msg};
-}
-
-/**
- * @tparam T A target key class.
- * @return The maximum size for storing a given key class.
- */
-template <class T>
-constexpr auto
-MaxKeySize() noexcept  //
-    -> size_t
-{
-  return IsVarLenData<T>() ? kMaxVarKeySize : sizeof(T);
-}
-
-/**
- * @tparam T A target payload class.
- * @return The maximum size for storing a given payload class.
- */
-template <class T>
-constexpr auto
-MaxPaySize() noexcept  //
-    -> size_t
-{
-  return IsVarLenData<T>() ? kMaxVarPaySize : sizeof(T);
-}
 
 /**
  * @param size A target size.

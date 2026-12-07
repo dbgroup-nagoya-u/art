@@ -36,9 +36,9 @@
 #include <dbgroup/thread/epoch_guard.hpp>
 
 // local sources
-#include "dbgroup/index/art/component/common.hpp"
 #include "dbgroup/index/art/component/node.hpp"
 #include "dbgroup/index/art/component/node_header.hpp"
+#include "dbgroup/index/art/utility.hpp"
 
 namespace dbgroup::index::art
 {
@@ -302,10 +302,10 @@ class Iterator
   static constexpr bool kIsVarPay = IsVarLenData<Payload>();
 
   /// @brief The maximum size of keys.
-  static constexpr size_t kMaxKeySize = component::MaxKeySize<Key>();
+  static constexpr size_t kMaxKeySize = MaxSize<Key, kMaxVarKeySize>();
 
   /// @brief The maximum size of payloads.
-  static constexpr size_t kMaxPaySize = component::MaxPaySize<Payload>();
+  static constexpr size_t kMaxPaySize = MaxSize<Payload, kMaxVarPaySize>();
 
   /// @brief A flag for beginning from the last record of a child node.
   static constexpr bool kDescend = true;

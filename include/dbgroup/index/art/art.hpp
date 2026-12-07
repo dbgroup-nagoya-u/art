@@ -220,7 +220,7 @@ class Art
       PayloadBuf* const out)  //
       -> bool
   {
-    VerifyKeyLength(key_len);
+    VerifyKeyLength<Key, kMaxVarKeySize>(key_len);
     const auto gc_grd = gc_->CreateEpochGuard();
     const auto* bin_key = ConvertToBinaryData(key);
 
@@ -270,7 +270,7 @@ class Art
       const ScanKey& end_key = std::nullopt)  //
       -> Iterator<true>
   {
-    VerifyScanKeys(begin_key, end_key);
+    VerifyScanKeys<Key, kMaxVarKeySize>(begin_key, end_key);
     return Iterator<true>{begin_key, end_key, &root_, gc_->CreateEpochGuard()};
   }
 
@@ -293,7 +293,7 @@ class Art
       const ScanKey& end_key = std::nullopt)  //
       -> Iterator<false>
   {
-    VerifyScanKeys(begin_key, end_key);
+    VerifyScanKeys<Key, kMaxVarKeySize>(begin_key, end_key);
     return Iterator<false>{begin_key, end_key, &root_, gc_->CreateEpochGuard()};
   }
 
@@ -406,8 +406,8 @@ class Art
     static_assert(                                               //
         std::is_same_v<T, Payload> || std::is_same_v<T, Delta>,  //
         "The update API requires the pre-defined Payload or Delta types.");
-    VerifyKeyLength(key_len);
-    VerifyPayloadLength<T>(pay_len);
+    VerifyKeyLength<Key, kMaxVarKeySize>(key_len);
+    VerifyPayloadLength<T, kMaxVarPaySize>(pay_len);
     const auto gc_grd = gc_->CreateEpochGuard();
     const auto* bin_key = ConvertToBinaryData(key);
     const void* src = GetSrcAddr(payload);
@@ -447,7 +447,7 @@ class Art
       PayloadBuf* const old = nullptr)  //
       -> bool
   {
-    VerifyKeyLength(key_len);
+    VerifyKeyLength<Key, kMaxVarKeySize>(key_len);
     const auto gc_grd = gc_->CreateEpochGuard();
     const auto* bin_key = ConvertToBinaryData(key);
 
@@ -511,8 +511,8 @@ class Art
 
     // copy binary keys because ConvertToBinaryData may reuse its buffer
     auto keys = bulkload::CopyBinaryKeys(entries, [](const size_t key_len, const size_t pay_len) {
-      VerifyKeyLength(key_len);
-      VerifyPayloadLength(pay_len);
+      VerifyKeyLength<Key, kMaxVarKeySize>(key_len);
+      VerifyPayloadLength<Payload, kMaxVarPaySize>(pay_len);
     });
     Workspace ws{};
     const auto rec_num = entries.size();
@@ -724,7 +724,7 @@ class Art
   static constexpr bool kIsVarKey = IsVarLenData<Key>();
 
   /// @brief The maximum size of keys.
-  static constexpr size_t kMaxKeySize = component::MaxKeySize<Key>();
+  static constexpr size_t kMaxKeySize = MaxSize<Key, kMaxVarKeySize>();
 
   /// @brief The initial capacity of stacks for searching keys.
   /// @note A stack retains at most a node for each key byte and a dummy
@@ -738,7 +738,7 @@ class Art
   static constexpr bool kIsVarPay = IsVarLenData<Payload>();
 
   /// @brief The maximum size of payloads.
-  static constexpr size_t kMaxPaySize = component::MaxPaySize<Payload>();
+  static constexpr size_t kMaxPaySize = MaxSize<Payload, kMaxVarPaySize>();
 
   /// @brief A flag for indicating a header contains a payload.
   static constexpr bool kInHeader = true;
@@ -998,8 +998,8 @@ class Art
       Merger<Payload, Payload> merger = nullptr)  //
       -> bool
   {
-    VerifyKeyLength(key_len);
-    VerifyPayloadLength(pay_len);
+    VerifyKeyLength<Key, kMaxVarKeySize>(key_len);
+    VerifyPayloadLength<Payload, kMaxVarPaySize>(pay_len);
     const auto gc_grd = gc_->CreateEpochGuard();
     auto* gc = gc_.get();
     const auto* bin_key = ConvertToBinaryData(key);
@@ -1843,25 +1843,6 @@ class Art
    *##########################################################################*/
 
   /**
-   * @brief Verify a shared garbage collector.
-   *
-   * @param gc A garbage collector shared with other indexes.
-   * @return The verified garbage collector.
-   * @throws std::invalid_argument if the garbage collector is `nullptr`.
-   */
-  [[nodiscard]]
-  static auto
-  VerifyGC(                    //
-      std::shared_ptr<GC> gc)  //
-      -> std::shared_ptr<GC>
-  {
-    if (!gc) [[unlikely]] {
-      component::ThrowInvalidArgument("The garbage collector must not be nullptr.");
-    }
-    return gc;
-  }
-
-  /**
    * @brief Check whether this index is empty.
    *
    * @throws std::logic_error if this index has any records.
@@ -1871,76 +1852,6 @@ class Art
   {
     if (root_.load(kAcquire)->GetLiveRecordCount() > 0) [[unlikely]] {
       throw std::logic_error{"Bulkloading requires an empty index."};
-    }
-  }
-
-  /**
-   * @brief Check whether a given key length is valid.
-   *
-   * Variable-length keys must have from one to `kMaxVarKeySize` bytes, and
-   * fixed-length keys must have just `sizeof(Key)` bytes.
-   *
-   * @param key_len The length of a target key.
-   * @throws std::invalid_argument if the key length is invalid.
-   */
-  static void
-  VerifyKeyLength(  //
-      const size_t key_len)
-  {
-    if constexpr (kIsVarKey) {
-      if (key_len == 0 || key_len > kMaxVarKeySize) [[unlikely]] {
-        component::ThrowInvalidArgument("The key length must be in [1, kMaxVarKeySize].");
-      }
-    } else {
-      if (key_len != sizeof(Key)) [[unlikely]] {
-        component::ThrowInvalidArgument("The key length must be equal to sizeof(Key).");
-      }
-    }
-  }
-
-  /**
-   * @brief Check whether a given payload length is valid.
-   *
-   * Variable-length payloads must have at most `kMaxVarPaySize` bytes, and
-   * fixed-length payloads must have just `sizeof(T)` bytes.
-   *
-   * @tparam T A payload class (`Payload` or `Delta`).
-   * @param pay_len The length of a target payload.
-   * @throws std::invalid_argument if the payload length is invalid.
-   */
-  template <class T = Payload>
-  static void
-  VerifyPayloadLength(  //
-      const size_t pay_len)
-  {
-    if constexpr (IsVarLenData<T>()) {
-      if (pay_len > kMaxVarPaySize) [[unlikely]] {
-        component::ThrowInvalidArgument("The payload length must be in [0, kMaxVarPaySize].");
-      }
-    } else {
-      if (pay_len != sizeof(T)) [[unlikely]] {
-        component::ThrowInvalidArgument("The payload length must be equal to sizeof(Payload).");
-      }
-    }
-  }
-
-  /**
-   * @brief Check whether given scan keys have valid lengths.
-   *
-   * @param begin_key A begin key of a range scan (if it exists).
-   * @param end_key An end key of a range scan (if it exists).
-   * @throws std::invalid_argument if the length of a given key is invalid.
-   */
-  static void
-  VerifyScanKeys(  //
-      const ScanKey& begin_key,
-      const ScanKey& end_key)
-  {
-    if (begin_key) {
-      VerifyKeyLength(std::get<1>(*begin_key));
-    }
-    if (end_key) {
-      VerifyKeyLength(std::get<1>(*end_key));
     }
   }
 
