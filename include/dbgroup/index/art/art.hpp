@@ -20,6 +20,7 @@
 // C++ standard libraries
 #include <algorithm>
 #include <atomic>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -39,7 +40,6 @@
 #include <dbgroup/lock/optimistic_lock.hpp>
 #include <dbgroup/lock/utility.hpp>
 #include <dbgroup/memory/epoch_based_gc.hpp>
-#include <dbgroup/memory/utility.hpp>
 
 // local sources
 #include "dbgroup/index/art/component/common.hpp"

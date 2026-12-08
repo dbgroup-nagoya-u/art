@@ -23,10 +23,6 @@
 
 // our libraries
 #include <dbgroup/constants.hpp>
-#include <dbgroup/index/utility.hpp>
-
-// local sources
-#include "dbgroup/index/art/utility.hpp"
 
 namespace dbgroup::index::art::component
 {
