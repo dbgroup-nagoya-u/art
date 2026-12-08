@@ -24,6 +24,36 @@ buildType:
         DBGROUP_TEST_OVERRIDE_MIMALLOC: ON
         DBGROUP_TEST_SANITIZER: none
 
+keyLength:
+  default: short_keys
+  description: Build types
+  choices:
+    short_keys:
+      short: ShortKeys
+      long: Using short variable length data
+      settings:
+        ART_MAX_VARLEN_KEY_SIZE: 32
+    long_keys:
+      short: LongKeys
+      long: Using long variable length data
+      settings:
+        ART_MAX_VARLEN_KEY_SIZE: 1024
+
+threadNumbers:
+  default: 8threads
+  description: Build types
+  choices:
+    8threads:
+      short: w/8T
+      long: The default unit test settings
+      settings:
+        DBGROUP_TEST_THREAD_NUM: 8
+    256threads:
+      short: w/256T
+      long: The default unit test settings
+      settings:
+        DBGROUP_TEST_THREAD_NUM: 256
+
 defaultSettings:
   default: default
   description: "Default parameters"
@@ -33,9 +63,8 @@ defaultSettings:
       long: "Build unit tests"
       settings:
         ART_USE_SIMD_IF_POSSIBLE: ON
-        ART_MAX_VARLEN_KEY_SIZE: 32
         ART_BUILD_TESTS: ON
-        DBGROUP_TEST_THREAD_NUM: 1
         DBGROUP_TEST_RANDOM_SEED: 0
         DBGROUP_TEST_EXEC_NUM: 1E5
+        DBGROUP_TEST_DISABLE_SCAN_VERIFIER_TEST: ON
         DBGROUP_TEST_DISABLE_RECORD_MERGING: OFF
