@@ -32,7 +32,9 @@
 #include <gtest/gtest.h>
 
 // our libraries
+#include <dbgroup/constants.hpp>
 #include <dbgroup/memory/epoch_based_gc.hpp>
+#include <dbgroup/thread/id_manager.hpp>
 
 // local sources
 #include "dbgroup/index/art/art.hpp"
@@ -188,6 +190,11 @@ TEST(BulkloadFailureTest, FailedBulkloadKeepsIndexEmptyAndReleasesMemory)
     auto&& buf = key_bufs.emplace_back(key);
     entries.emplace_back(buf.data(), Payload{val, val}, buf.size());
   }
+
+  // a failed allocation while assigning a thread ID to a worker leaks the ID
+  // (i.e., `IDManager` reserves it before allocating its heart beat), so
+  // reserve enough thread IDs regardless of the number of cores
+  ::dbgroup::thread::IDManager::SetMaxThreadNum(::dbgroup::kMaxThreadCapacity);
 
   // share a garbage collector so that its threads are not created for each
   // index (i.e., they do not allocate memory during failure injection)
