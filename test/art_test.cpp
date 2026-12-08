@@ -46,6 +46,7 @@
 #include <dbgroup/index/utility.hpp>
 #include <dbgroup/lock/optimistic_lock.hpp>
 #include <dbgroup/memory/epoch_based_gc.hpp>
+#include <dbgroup/thread/id_manager.hpp>
 
 // local sources
 #include "dbgroup/index/art/component/common.hpp"
@@ -258,6 +259,31 @@ struct LongPayload {
 
   auto operator==(const LongPayload&) const -> bool = default;
 };
+
+/**
+ * @brief A global test environment for reserving enough thread IDs.
+ *
+ * Concurrency tests run more threads (i.e., readers, writers, and garbage
+ * collectors) than the default number of thread IDs (i.e., the number of
+ * cores) on machines with a few cores.
+ */
+class ThreadIDEnvironment : public testing::Environment
+{
+ public:
+  /*##########################################################################*
+   * Setup/Teardown
+   *##########################################################################*/
+
+  void
+  SetUp() override
+  {
+    ::dbgroup::thread::IDManager::SetMaxThreadNum(::dbgroup::kMaxThreadCapacity);
+  }
+};
+
+/// @brief Register the global test environment (gtest takes its ownership).
+[[maybe_unused]] const auto* const thread_id_env =
+    testing::AddGlobalTestEnvironment(new ThreadIDEnvironment{});
 
 /*############################################################################*
  * Fixture definitions
