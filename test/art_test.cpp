@@ -1978,8 +1978,9 @@ TYPED_TEST(ArtFixture, BackwardScansWithBoundaryPartialKeysReverseForwardScans)
     index.Write(next_key, TestFixture::MakePayload(next_key));
 
     std::vector<typename TestFixture::FixScanKey> scan_keys = {std::nullopt};
-    for (const uint64_t key :
-         {0UL, 1UL, keys[1], kMaxPartialKey - 1, kMaxPartialKey, next_key, next_key + 1}) {
+    const std::vector<uint64_t> bound_keys{
+        0, 1, keys[1], kMaxPartialKey - 1, kMaxPartialKey, next_key, next_key + 1};
+    for (const auto key : bound_keys) {
       scan_keys.emplace_back(TestFixture::ToScanKey(key, true));
       scan_keys.emplace_back(TestFixture::ToScanKey(key, false));
     }
