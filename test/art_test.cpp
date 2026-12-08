@@ -273,8 +273,8 @@ class ArtFixture : public testing::Test
 
   using VarIndex = ArtFixLen<char*, Payload>;
   using FixIndex = ArtFixLen<uint64_t, Payload>;
-  using VarScanKey = std::optional<std::tuple<char*, size_t, bool>>;
-  using FixScanKey = std::optional<std::tuple<uint64_t, size_t, bool>>;
+  using VarScanKey = ScanKey<char*>;
+  using FixScanKey = ScanKey<uint64_t>;
   using VarRecords = std::vector<std::pair<std::string, Payload>>;
   using FixRecords = std::vector<std::pair<uint64_t, Payload>>;
 

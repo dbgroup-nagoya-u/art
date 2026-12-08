@@ -71,7 +71,6 @@ class Iterator
    * Type aliases
    *##########################################################################*/
 
-  using ScanKey = std::optional<std::tuple<Key, size_t, bool>>;
   using GCGuard = ::dbgroup::thread::EpochGuard;
   using Node = component::NodeHeader<Payload, Lock>;
   using Record = typename Node::Record;
@@ -99,8 +98,8 @@ class Iterator
    * @param gc_grd A guard for protecting nodes and payloads from GC.
    */
   Iterator(  //
-      const ScanKey& begin_key,
-      const ScanKey& end_key,
+      const ScanKey<Key>& begin_key,
+      const ScanKey<Key>& end_key,
       const std::atomic<Node*>* root,
       GCGuard&& gc_grd)
       : gc_grd_{std::move(gc_grd)}
@@ -321,7 +320,7 @@ class Iterator
    */
   void
   SetEndKey(  //
-      const ScanKey& end_key) noexcept
+      const ScanKey<Key>& end_key) noexcept
   {
     if (!end_key) return;
 

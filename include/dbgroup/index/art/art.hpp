@@ -96,7 +96,6 @@ class Art
    * Internal types
    *##########################################################################*/
 
-  using ScanKey = std::optional<std::tuple<Key, size_t, bool>>;
   using NodeType = component::NodeType;
   using Node = component::NodeHeader<Payload, Lock>;
   using Record = typename Node::Record;
@@ -266,8 +265,8 @@ class Art
   [[nodiscard]]
   auto
   Scan(  //
-      const ScanKey& begin_key = std::nullopt,
-      const ScanKey& end_key = std::nullopt)  //
+      const ScanKey<Key>& begin_key = std::nullopt,
+      const ScanKey<Key>& end_key = std::nullopt)  //
       -> Iterator<true>
   {
     VerifyScanKeys<Key, kMaxVarKeySize>(begin_key, end_key);
@@ -289,8 +288,8 @@ class Art
   [[nodiscard]]
   auto
   ScanBackward(  //
-      const ScanKey& begin_key = std::nullopt,
-      const ScanKey& end_key = std::nullopt)  //
+      const ScanKey<Key>& begin_key = std::nullopt,
+      const ScanKey<Key>& end_key = std::nullopt)  //
       -> Iterator<false>
   {
     VerifyScanKeys<Key, kMaxVarKeySize>(begin_key, end_key);
