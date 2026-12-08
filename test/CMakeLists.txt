@@ -36,27 +36,33 @@ endfunction()
 
 # add unit tests to build targets
 ADD_DBGROUP_TEST("art_test")
-ADD_DBGROUP_TEST("bulkload_failure_test")
 ADD_DBGROUP_TEST("single_thread_test")
 ADD_DBGROUP_TEST("multi_thread_test")
 
 # the failure-injection test replaces the global allocation functions, which
-# conflict with those of AddressSanitizer (leaks are still detected)
-set_tests_properties(bulkload_failure_test PROPERTIES
-  ENVIRONMENT "ASAN_OPTIONS=alloc_dealloc_mismatch=0"
-)
+# conflict with those defined as strong symbols in the static library of
+# mimalloc, so skip it when mimalloc overrides the entire memory allocation
+if(NOT DBGROUP_TEST_OVERRIDE_MIMALLOC)
+  ADD_DBGROUP_TEST("bulkload_failure_test")
 
-# the static ThreadSanitizer runtime of Clang also defines the global allocation
-# functions as strong symbols, so link the shared runtime instead, whose
-# functions are replaced by those of the test
-if(DBGROUP_TEST_SANITIZER STREQUAL "thread" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-  execute_process(
-    COMMAND ${CMAKE_CXX_COMPILER} -print-runtime-dir
-    OUTPUT_VARIABLE DBGROUP_TEST_SANITIZER_RUNTIME_DIR
-    OUTPUT_STRIP_TRAILING_WHITESPACE
+  # the replaced allocation functions also conflict with those of
+  # AddressSanitizer (leaks are still detected)
+  set_tests_properties(bulkload_failure_test PROPERTIES
+    ENVIRONMENT "ASAN_OPTIONS=alloc_dealloc_mismatch=0"
   )
-  target_link_options(bulkload_failure_test PRIVATE
-    -shared-libsan
-    "-Wl,-rpath,${DBGROUP_TEST_SANITIZER_RUNTIME_DIR}"
-  )
+
+  # the static ThreadSanitizer runtime of Clang also defines the global
+  # allocation functions as strong symbols, so link the shared runtime instead,
+  # whose functions are replaced by those of the test
+  if(DBGROUP_TEST_SANITIZER STREQUAL "thread" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    execute_process(
+      COMMAND ${CMAKE_CXX_COMPILER} -print-runtime-dir
+      OUTPUT_VARIABLE DBGROUP_TEST_SANITIZER_RUNTIME_DIR
+      OUTPUT_STRIP_TRAILING_WHITESPACE
+    )
+    target_link_options(bulkload_failure_test PRIVATE
+      -shared-libsan
+      "-Wl,-rpath,${DBGROUP_TEST_SANITIZER_RUNTIME_DIR}"
+    )
+  endif()
 endif()

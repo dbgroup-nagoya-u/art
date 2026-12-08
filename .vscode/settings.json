@@ -91,6 +91,7 @@
   "cSpell.words": [
     "alignas",
     "ARTful",
+    "ASAN",
     "bugprone",
     "Bulkload",
     "Bulkloading",
@@ -114,6 +115,7 @@
     "KAKENHI",
     "Kemper",
     "Leis",
+    "libsan",
     "malloc",
     "memcmp",
     "mimalloc",
