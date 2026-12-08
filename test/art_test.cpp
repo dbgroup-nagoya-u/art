@@ -1646,6 +1646,68 @@ TYPED_TEST(ArtFixture, NodesAreNotMergedIfMergingBreaksTheirKeys)
 }
 
 /*############################################################################*
+ * Test definitions: wrapper APIs
+ *############################################################################*/
+
+TYPED_TEST(ArtFixture, FixLenAPIsReturnExpectedPayloads)
+{
+  typename TestFixture::FixIndex index{};
+  const auto& pay = [](const uint64_t val) { return TestFixture::MakePayload(val); };
+
+  // write APIs return previous payloads only if they exist
+  EXPECT_FALSE(index.Read(1));
+  EXPECT_FALSE(index.Insert(1, pay(10)));
+  EXPECT_EQ(index.Insert(1, pay(11)), pay(10));
+  EXPECT_FALSE(index.Upsert(2, pay(20)));
+  EXPECT_EQ(index.Upsert(2, pay(21)), pay(20));
+  EXPECT_FALSE(index.Update(3, pay(30)));
+  EXPECT_FALSE(index.Read(3));
+  EXPECT_EQ(index.Update(1, pay(12)), pay(10));
+  index.Write(3, pay(31));
+  index.Write(4, pay(40));
+  index.Write(4, pay(41));
+  EXPECT_EQ(index.Read(1), pay(12));
+  EXPECT_EQ(index.Read(2), pay(21));
+  EXPECT_EQ(index.Read(3), pay(31));
+  EXPECT_EQ(index.Read(4), pay(41));
+
+  // scans return records in each order
+  const typename TestFixture::FixRecords expected{{1, pay(12)}, {2, pay(21)}, {3, pay(31)}};
+  const auto& end_key = TestFixture::ToScanKey(3, true);
+  EXPECT_EQ(TestFixture::ScanAll(index, std::nullopt, end_key), expected);
+  const typename TestFixture::FixRecords backward{{4, pay(41)}, {3, pay(31)}, {2, pay(21)}};
+  const auto& begin_key = TestFixture::ToScanKey(2, true);
+  EXPECT_EQ(TestFixture::ScanAllBackward(index, begin_key), backward);
+
+  // deletion returns deleted payloads only if they exist
+  EXPECT_EQ(index.Delete(1), pay(12));
+  EXPECT_FALSE(index.Delete(1));
+  EXPECT_FALSE(index.Read(1));
+
+  // the wrapped index shares the records
+  auto& raw_index = index.GetIndex();
+  static_assert(std::is_same_v<decltype(raw_index), Art<uint64_t, TypeParam>&>);
+  EXPECT_TRUE(raw_index.Read(2, sizeof(uint64_t), nullptr));
+  EXPECT_FALSE(raw_index.Read(1, sizeof(uint64_t), nullptr));
+}
+
+TEST(ArtFixLenTest, WriteAPIsWithMergersReturnPreviousPayloads)
+{
+  ArtFixLen<uint64_t, uint64_t> index{};
+
+  // mergers are used only if keys exist
+  index.Write(1, 10UL, sizeof(uint64_t), &AddMerger);
+  index.Write(1, 1UL, sizeof(uint64_t), &AddMerger);
+  EXPECT_EQ(index.Read(1), 11UL);
+  EXPECT_FALSE(index.Upsert(2, 20UL, sizeof(uint64_t), &AddMerger));
+  EXPECT_EQ(index.Upsert(2, 2UL, sizeof(uint64_t), &AddMerger), 20UL);
+  EXPECT_EQ(index.Read(2), 22UL);
+  EXPECT_FALSE(index.Update(3, 3UL, sizeof(uint64_t), &AddMerger));
+  EXPECT_EQ(index.Update(1, 3UL, sizeof(uint64_t), &AddMerger), 11UL);
+  EXPECT_EQ(index.Read(1), 14UL);
+}
+
+/*############################################################################*
  * Test definitions: construction
  *############################################################################*/
 

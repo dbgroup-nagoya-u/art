@@ -57,19 +57,15 @@ namespace dbgroup::index::test
 template <class K, class V, class C, class... Others>
 using Index = ::dbgroup::index::art::Art<K, V>;
 
-template <class K, class V, class C, class... Others>
-using FixLenIndex = ::dbgroup::index::art::ArtFixLen<K, V>;
-
-using TestTargets = ::testing::Types<     //
-    IndexInfo<Index, UInt8, UInt8>,       // fixed-length keys
-    IndexInfo<Index, UInt4, UInt8>,       // small keys
-    IndexInfo<Index, Int8, UInt8>,        // signed keys
-    IndexInfo<Index, Var, UInt8>,         // varlen keys
-    IndexInfo<Index, UInt8, UInt4>,       // small payloads
-    IndexInfo<Index, UInt8, UInt16>,      // long payloads
-    IndexInfo<Index, UInt8, VarPay>,      // varlen payloads
-    IndexInfo<Index, Var, VarPay>,        // varlen keys/payloads
-    IndexInfo<FixLenIndex, UInt8, UInt8>  // APIs returning std::optional
+using TestTargets = ::testing::Types<  //
+    IndexInfo<Index, UInt8, UInt8>,    // fixed-length keys
+    IndexInfo<Index, UInt4, UInt8>,    // small keys
+    IndexInfo<Index, Int8, UInt8>,     // signed keys
+    IndexInfo<Index, Var, UInt8>,      // varlen keys
+    IndexInfo<Index, UInt8, UInt4>,    // small payloads
+    IndexInfo<Index, UInt8, UInt16>,   // long payloads
+    IndexInfo<Index, UInt8, VarPay>,   // varlen payloads
+    IndexInfo<Index, Var, VarPay>      // varlen keys/payloads
     >;
 INSTANTIATE_TYPED_TEST_SUITE_P(Art, IndexMultiThreadFixture, TestTargets);
 
