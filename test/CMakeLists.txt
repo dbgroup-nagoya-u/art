@@ -1,83 +1,68 @@
-#--------------------------------------------------------------------------------------#
-# Configure GoogleTest
-#--------------------------------------------------------------------------------------#
+#------------------------------------------------------------------------------#
+# Configuration: our libraries
+#------------------------------------------------------------------------------#
 
-configure_file(CMakeLists-googletest.txt.in googletest-download/CMakeLists.txt)
-execute_process(COMMAND ${CMAKE_COMMAND} -G "${CMAKE_GENERATOR}" .
-  RESULT_VARIABLE result
-  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/googletest-download )
-if(result)
-  message(FATAL_ERROR "CMake step for googletest failed: ${result}")
-endif()
-execute_process(COMMAND ${CMAKE_COMMAND} --build .
-  RESULT_VARIABLE result
-  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/googletest-download )
-if(result)
-  message(FATAL_ERROR "Build step for googletest failed: ${result}")
-endif()
+FetchContent_Declare(
+  index_fixtures
+  GIT_REPOSITORY "https://github.com/dbgroup-nagoya-u/index-fixtures"
+  GIT_TAG "846a78d38b2982d7e041143261dd4d7f2372ddfb" # v0.6.0
+)
+FetchContent_MakeAvailable(index_fixtures)
 
-# Prevent overriding the parent project's compiler/linker
-# settings on Windows
-set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
-
-# Add googletest directly to our build. This defines
-# the gtest and gtest_main targets.
-add_subdirectory(${CMAKE_CURRENT_BINARY_DIR}/googletest-src
-                 ${CMAKE_CURRENT_BINARY_DIR}/googletest-build
-                 EXCLUDE_FROM_ALL)
-
-#--------------------------------------------------------------------------------------#
-# Configurations for testing
-#--------------------------------------------------------------------------------------#
-
-set(ART_TEST_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
-set(ART_TEST_THREAD_NUM "8" CACHE STRING "The number of worker threads for testing.")
-set(ART_TEST_RANDOM_SEED "10" CACHE STRING "A fixed seed value to reproduce unit tests.")
-set(ART_TEST_EXEC_NUM "1E5" CACHE STRING "The number of executions per a thread.")
-option(ART_TEST_BUILD_MULTI_THREAD_TESTS "Building multi-threading tests if ON." ON)
-option(ART_TEST_OVERRIDE_MIMALLOC "Override entire memory allocation with mimalloc" OFF)
-
-#--------------------------------------------------------------------------------------#
+#------------------------------------------------------------------------------#
 # Build Unit Tests
-#--------------------------------------------------------------------------------------#
-
-if(${ART_TEST_OVERRIDE_MIMALLOC})
-  find_package(mimalloc 1.7 REQUIRED)
-endif()
+#------------------------------------------------------------------------------#
 
 # define function to add unit tests in the same format
-function(ADD_ART_TEST ART_TEST_TARGET)
-  add_executable(${ART_TEST_TARGET}
-    "${CMAKE_CURRENT_SOURCE_DIR}/${ART_TEST_TARGET}.cpp"
+function(ADD_DBGROUP_TEST DBGROUP_TEST_TARGET)
+  add_executable(${DBGROUP_TEST_TARGET}
+    "${CMAKE_CURRENT_SOURCE_DIR}/${DBGROUP_TEST_TARGET}.cpp"
   )
-  target_compile_features(${ART_TEST_TARGET} PRIVATE
-    "cxx_std_17"
+  target_compile_features(${DBGROUP_TEST_TARGET} PRIVATE
+    "cxx_std_20"
   )
-  target_compile_definitions(${ART_TEST_TARGET} PRIVATE
-    ART_TEST_THREAD_NUM=${ART_TEST_THREAD_NUM}
-    ART_TEST_RANDOM_SEED=${ART_TEST_RANDOM_SEED}
-    ART_TEST_EXEC_NUM=${ART_TEST_EXEC_NUM}
-    INDEX_FIXTURE_THREAD_NUM=${ART_TEST_THREAD_NUM}
-    INDEX_FIXTURE_RANDOM_SEED=${ART_TEST_RANDOM_SEED}
-    INDEX_FIXTURE_EXEC_NUM_PER_THREAD=${ART_TEST_EXEC_NUM}
-  )
-  target_compile_options(${ART_TEST_TARGET} PRIVATE
+  target_compile_options(${DBGROUP_TEST_TARGET} PRIVATE
+    $<$<STREQUAL:"${CMAKE_BUILD_TYPE}","Release">:-march=native>
+    $<$<STREQUAL:"${CMAKE_BUILD_TYPE}","Debug">:-g3>
     -Wall
     -Wextra
-    $<$<STREQUAL:${CMAKE_BUILD_TYPE},"Release">:"-O2 -march=native">
-    $<$<STREQUAL:${CMAKE_BUILD_TYPE},"RelWithDebInfo">:"-g3 -Og -pg">
-    $<$<STREQUAL:${CMAKE_BUILD_TYPE},"Debug">:"-g3 -O0 -pg">
   )
-  target_link_libraries(${ART_TEST_TARGET} PRIVATE
-    art
-    gtest_main
-    $<$<BOOL:${ART_TEST_OVERRIDE_MIMALLOC}>:mimalloc-static>
+  target_link_libraries(${DBGROUP_TEST_TARGET} PRIVATE
+    dbgroup::${PROJECT_NAME}
+    dbgroup::index_fixtures
   )
-  add_test(NAME ${ART_TEST_TARGET} COMMAND $<TARGET_FILE:${ART_TEST_TARGET}>)
+  add_test(NAME ${DBGROUP_TEST_TARGET} COMMAND $<TARGET_FILE:${DBGROUP_TEST_TARGET}>)
 endfunction()
 
 # add unit tests to build targets
-ADD_ART_TEST("payload_container_test")
-ADD_ART_TEST("node_header_test")
-ADD_ART_TEST("node_test")
-ADD_ART_TEST("art_test")
+ADD_DBGROUP_TEST("art_test")
+ADD_DBGROUP_TEST("single_thread_test")
+ADD_DBGROUP_TEST("multi_thread_test")
+
+# the failure-injection test replaces the global allocation functions, which
+# conflict with those defined as strong symbols in the static library of
+# mimalloc, so skip it when mimalloc overrides the entire memory allocation
+if(NOT DBGROUP_TEST_OVERRIDE_MIMALLOC)
+  ADD_DBGROUP_TEST("bulkload_failure_test")
+
+  # the replaced allocation functions also conflict with those of
+  # AddressSanitizer (leaks are still detected)
+  set_tests_properties(bulkload_failure_test PROPERTIES
+    ENVIRONMENT "ASAN_OPTIONS=alloc_dealloc_mismatch=0"
+  )
+
+  # the static ThreadSanitizer runtime of Clang also defines the global
+  # allocation functions as strong symbols, so link the shared runtime instead,
+  # whose functions are replaced by those of the test
+  if(DBGROUP_TEST_SANITIZER STREQUAL "thread" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    execute_process(
+      COMMAND ${CMAKE_CXX_COMPILER} -print-runtime-dir
+      OUTPUT_VARIABLE DBGROUP_TEST_SANITIZER_RUNTIME_DIR
+      OUTPUT_STRIP_TRAILING_WHITESPACE
+    )
+    target_link_options(bulkload_failure_test PRIVATE
+      -shared-libsan
+      "-Wl,-rpath,${DBGROUP_TEST_SANITIZER_RUNTIME_DIR}"
+    )
+  endif()
+endif()
