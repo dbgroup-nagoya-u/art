@@ -37,7 +37,9 @@ endfunction()
 # add unit tests to build targets
 ADD_DBGROUP_TEST("art_test")
 ADD_DBGROUP_TEST("single_thread_test")
+ADD_DBGROUP_TEST("single_thread_varlen_test")
 ADD_DBGROUP_TEST("multi_thread_test")
+ADD_DBGROUP_TEST("multi_thread_varlen_test")
 
 # the failure-injection test replaces the global allocation functions, which
 # conflict with those defined as strong symbols in the static library of
