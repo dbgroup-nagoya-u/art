@@ -41,11 +41,20 @@ ADD_DBGROUP_TEST("single_thread_varlen_test")
 ADD_DBGROUP_TEST("multi_thread_test")
 ADD_DBGROUP_TEST("multi_thread_varlen_test")
 
+# let CTest schedule multi-threaded tests by the number of their worker threads
+set_tests_properties(
+  "multi_thread_test"
+  "multi_thread_varlen_test"
+  PROPERTIES PROCESSORS ${DBGROUP_TEST_THREAD_NUM}
+)
+set_tests_properties("art_test" PROPERTIES PROCESSORS 8)
+
 # the failure-injection test replaces the global allocation functions, which
 # conflict with those defined as strong symbols in the static library of
 # mimalloc, so skip it when mimalloc overrides the entire memory allocation
 if(NOT DBGROUP_TEST_OVERRIDE_MIMALLOC)
   ADD_DBGROUP_TEST("bulkload_failure_test")
+  set_tests_properties("bulkload_failure_test" PROPERTIES PROCESSORS 4)
 
   # the replaced allocation functions also conflict with those of
   # AddressSanitizer (leaks are still detected)
