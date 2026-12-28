@@ -9,6 +9,13 @@ buildType:
       settings:
         DBGROUP_TEST_OVERRIDE_MIMALLOC: OFF
         DBGROUP_TEST_SANITIZER: none
+    tsan:
+      short: RelWithDebInfo+TSan
+      long: Perform optimizations with ThreadSanitizer
+      buildType: RelWithDebInfo
+      settings:
+        DBGROUP_TEST_OVERRIDE_MIMALLOC: OFF
+        DBGROUP_TEST_SANITIZER: thread
     asan:
       short: RelWithDebInfo+ASan/UBSan
       long: Perform optimizations with AddressSanitizer and UndefinedBehaviorSanitizer
