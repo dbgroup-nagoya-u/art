@@ -36,12 +36,15 @@ words:
   - ctest
   - dbgroup
   - endfunction
+  - getconf
   - grds
   - JPNP
   - KAKENHI
   - libsan
   - mimalloc
   - NEDO
+  - NPROCESSORS
+  - ONLN
   - ROWEX
   - STREQUAL
   - tsan
