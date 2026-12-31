@@ -8,7 +8,7 @@ endif()
 # project information
 project(
   art
-  VERSION "0.2.0"
+  VERSION "0.2.1"
   DESCRIPTION "An open-source ART implementation."
   LANGUAGES "CXX"
 )
